@@ -252,8 +252,11 @@ ApplicationWindow {
     Shortcut { sequences: [StandardKey.Undo]; onActivated: editor.undo() }
     Shortcut { sequences: [StandardKey.Redo]; onActivated: editor.redo() }
     Shortcut { sequence: "Space"; enabled: !window.editingText; onActivated: editor.togglePlayback() }
-    Shortcut { sequence: "Left"; enabled: !window.editingText; onActivated: editor.seek(editor.position - 1) }
-    Shortcut { sequence: "Right"; enabled: !window.editingText; onActivated: editor.seek(editor.position + 1) }
+    Shortcut { sequence: "Left"; enabled: !window.editingText; onActivated: timeline.stepFrame(-1) }
+    Shortcut { sequence: "Right"; enabled: !window.editingText; onActivated: timeline.stepFrame(1) }
+    Shortcut { sequence: "J"; enabled: !window.editingText; autoRepeat: false; onActivated: editor.togglePlayback(-1) }
+    Shortcut { sequence: "K"; enabled: !window.editingText; autoRepeat: false; onActivated: editor.togglePlayback(0) }
+    Shortcut { sequence: "L"; enabled: !window.editingText; autoRepeat: false; onActivated: editor.togglePlayback(1) }
     Shortcut { sequence: "Ctrl+D"; enabled: !window.editingText && !!window.selected.id; onActivated: editor.duplicateClip() }
     Shortcut { sequence: "Shift+Delete"; enabled: !window.editingText && !!window.selected.id; onActivated: editor.rippleDelete() }
     Shortcut { sequence: "Q"; enabled: !window.editingText && !!window.selected.id; onActivated: editor.trimToPlayhead(true) }
@@ -663,6 +666,7 @@ ApplicationWindow {
                             border.width: 1
                             clip: true
                             Image {
+                                objectName: "monitorImage"
                                 anchors.fill: parent
                                 visible: editor.hasFrame
                                 source: visible ? "image://cutkind/monitor/" + editor.frameRevision : ""
@@ -714,9 +718,9 @@ ApplicationWindow {
                             anchors.rightMargin: 11
                             Label { text: window.timecode(editor.position); color: window.rose; font.family: "Menlo"; font.pixelSize: 12 }
                             Item { Layout.fillWidth: true }
-                            CutButton { toolIcon: "previous"; Accessible.name: "Previous frame"; enabled: editor.position > 0; onClicked: editor.seek(editor.position - 1) }
+                            CutButton { toolIcon: "previous"; Accessible.name: "Previous frame"; enabled: editor.position > 0; onClicked: timeline.stepFrame(-1) }
                             CutButton { objectName: "play"; text: editor.playing ? "Pause" : "Play"; toolIcon: editor.playing ? "pause" : "play"; enabled: editor.duration > 0; onClicked: editor.togglePlayback() }
-                            CutButton { toolIcon: "next"; Accessible.name: "Next frame"; enabled: editor.position + 1 < editor.duration; onClicked: editor.seek(editor.position + 1) }
+                            CutButton { toolIcon: "next"; Accessible.name: "Next frame"; enabled: editor.position + 1 < editor.duration; onClicked: timeline.stepFrame(1) }
                             Item { Layout.fillWidth: true }
                             Label { text: window.timecode(editor.duration); color: window.muted; font.family: "Menlo"; font.pixelSize: 12 }
                         }
@@ -849,6 +853,7 @@ ApplicationWindow {
         }
 
         Timeline {
+            id: timeline
             Layout.fillWidth: true
             Layout.preferredHeight: editor.captions.length ? 291 : 248
             onAddTitle: {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "editor.h"
+#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDragEnterEvent>
@@ -83,6 +84,93 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
     const auto url = [&](const QString &name) { return QUrl::fromLocalFile(dir.filePath(name)); };
     try {
         check(window && QTest::qWaitForWindowExposed(window), "The editor window did not open.");
+        if (mode == "transport-shortcuts") {
+            const auto still = [&](const QString &name, Qt::GlobalColor color) {
+                QImage image(320, 568, QImage::Format_RGB32);
+                image.fill(color);
+                const auto path = dir.filePath(name);
+                check(image.save(path), "Could not write a transport fixture.");
+                return QUrl::fromLocalFile(path);
+            };
+            editor.importMedia({still("red.png", Qt::red), still("blue.png", Qt::blue)});
+            editor.appendAsset(0);
+            editor.appendAsset(1);
+            check(editor.duration() == 180, "Transport timeline did not load.");
+
+            const auto press = [&](Qt::Key key) { QTest::keyClick(window, key); };
+            const auto playhead = item(window, "timelinePlayhead");
+            const auto monitor = item(window, "monitorImage");
+            const auto checkFrame = [&](int frame) {
+                check(editor.position() == frame, "The editor did not reach the expected frame.");
+                check(qAbs(playhead->x() - frame * 3.4) < 0.01, "The timeline playhead is out of sync.");
+                const auto image = window->grabWindow();
+                const auto center = monitor->mapToScene({monitor->width() / 2, monitor->height() / 2});
+                const auto point = (center * image.devicePixelRatio()).toPoint();
+                check(image.rect().contains(point), "The monitor could not be captured.");
+                const auto pixel = image.pixelColor(point);
+                check(frame < 90 ? pixel.red() > 200 && pixel.blue() < 50
+                                 : pixel.blue() > 200 && pixel.red() < 50,
+                      "The monitor does not show the playhead frame.");
+            };
+            editor.seek(89);
+            press(Qt::Key_Right);
+            checkFrame(90);
+            press(Qt::Key_Left);
+            checkFrame(89);
+
+            editor.seek(0);
+            press(Qt::Key_Left);
+            check(editor.position() == 0, "Left moved before the first frame.");
+            editor.seek(179);
+            press(Qt::Key_Right);
+            check(editor.position() == 179, "Right moved past the last frame.");
+
+            editor.seek(120);
+            press(Qt::Key_J);
+            check(waitFor([&] { return editor.position() < 120; }, 1500),
+                  "J did not play in reverse.");
+            press(Qt::Key_K);
+            const auto paused = editor.position();
+            QTest::qWait(150);
+            check(!editor.playing(), "K did not pause reverse playback.");
+            checkFrame(paused);
+            press(Qt::Key_K);
+            check(!editor.playing() && editor.position() == paused, "K started playback from pause.");
+
+            press(Qt::Key_L);
+            check(waitFor([&] { return editor.position() > paused; }, 1500),
+                  "L did not play forward.");
+            press(Qt::Key_K);
+            const auto forwardPaused = editor.position();
+            QTest::qWait(150);
+            check(!editor.playing(), "K did not pause forward playback.");
+            checkFrame(forwardPaused);
+
+            editor.seek(3);
+            press(Qt::Key_J);
+            check(waitFor([&] { return !editor.playing() && editor.position() == 0; }, 1500),
+                  "Reverse playback did not stop on the first frame.");
+            checkFrame(0);
+
+            editor.seek(20);
+            editor.addTitle();
+            const auto title = item(window, "titleField");
+            title->forceActiveFocus();
+            check(title->hasActiveFocus(), "The title field did not acquire focus.");
+            title->setProperty("text", "");
+            for (const auto key : {Qt::Key_J, Qt::Key_K, Qt::Key_L}) {
+                press(key);
+                check(editor.position() == 20 && !editor.playing(), "Transport ran while editing text.");
+            }
+            check(title->property("text").toString() == "jkl", "Transport keys did not reach the title field.");
+            press(Qt::Key_Left);
+            check(editor.position() == 20 && title->property("cursorPosition").toInt() == 2,
+                  "Left did not move the text cursor without seeking.");
+            press(Qt::Key_Right);
+            check(editor.position() == 20 && title->property("cursorPosition").toInt() == 3,
+                  "Right did not move the text cursor without seeking.");
+            return 0;
+        }
         if (mode == "media-drag") {
             editor.importMedia({url("clip-a.mp4"), url("bed.wav"), url("still.png")});
             check(editor.media().size() == 3, "Timeline drag fixtures did not import.");

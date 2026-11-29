@@ -790,13 +790,18 @@ void Editor::discardRecovery()
 
 void Editor::togglePlayback()
 {
-    if (playing_) {
-        stopPlayback();
+    togglePlayback(playing() ? 0 : 1);
+}
+
+void Editor::togglePlayback(int direction)
+{
+    direction = std::clamp(direction, -1, 1);
+    if (direction == playbackDirection_)
         return;
-    }
-    if (!preview_ || !duration())
+    stopPlayback();
+    if (!direction || !preview_ || !duration() || (direction < 0 && position_ == 0))
         return;
-    if (position_ == duration() - 1)
+    if (direction > 0 && position_ == duration() - 1)
         seek(0);
     player_ = std::make_unique<Mlt::Consumer>(preview_->profile(), "sdl2_audio");
     const auto listener = [](mlt_properties, void *context, mlt_event_data data) {
@@ -813,7 +818,8 @@ void Editor::togglePlayback()
             editor.position_ = std::clamp(pos, 0, editor.duration() - 1);
             editor.setImage(image);
             emit editor.positionChanged();
-            if (editor.position_ >= editor.duration() - 1)
+            const int end = editor.playbackDirection_ < 0 ? 0 : editor.duration() - 1;
+            if (editor.position_ == end)
                 editor.stopPlayback();
         }, Qt::QueuedConnection);
     };
@@ -824,9 +830,9 @@ void Editor::togglePlayback()
         playbackEvent_.reset(player_->listen("consumer-frame-show", this, listener));
         auto &tractor = preview_->tractor();
         tractor.seek(position_);
-        tractor.set_speed(1);
+        tractor.set_speed(direction);
         if (player_->connect(tractor) == 0 && player_->start() == 0) {
-            playing_ = true;
+            playbackDirection_ = direction;
             emit playingChanged();
             return;
         }
@@ -843,8 +849,8 @@ void Editor::stopPlayback()
     player_.reset();
     ++playbackSession_;
     framePending_ = false;
-    if (playing_) {
-        playing_ = false;
+    if (playing()) {
+        playbackDirection_ = 0;
         emit playingChanged();
     }
 }

@@ -67,7 +67,7 @@ public:
     bool canUndo() const { return !undo_.isEmpty(); }
     bool canRedo() const { return !redo_.isEmpty(); }
     bool dirty() const { return dirty_; }
-    bool playing() const { return playing_; }
+    bool playing() const { return playbackDirection_ != 0; }
     bool exporting() const { return exporting_; }
     int progress() const { return progress_; }
     bool recoveryAvailable() const { return recoveryAvailable_; }
@@ -84,6 +84,7 @@ public:
     Q_INVOKABLE void select(const QString &id);
     Q_INVOKABLE void seek(int frame);
     Q_INVOKABLE void togglePlayback();
+    Q_INVOKABLE void togglePlayback(int direction);
     Q_INVOKABLE void split();
     Q_INVOKABLE void remove();
     Q_INVOKABLE void rippleDelete();
@@ -167,7 +168,7 @@ private:
     std::unique_ptr<Mlt::Consumer> player_;
     std::unique_ptr<Mlt::Event> playbackEvent_;
     std::atomic_bool framePending_ = false;
-    bool playing_ = false;
+    int playbackDirection_ = 0;
     unsigned playbackSession_ = 0;
     bool exporting_ = false;
     bool captionBusy_ = false;

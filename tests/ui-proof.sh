@@ -10,6 +10,10 @@ out="$(cd "$out" && pwd)"
 out="$(mktemp -d "$out/run.XXXXXX")"
 echo "UI evidence: $out"
 
+if [[ "$a" == "--transport-shortcuts" ]]; then
+    exec "$app" --ui-test "$out" transport-shortcuts
+fi
+
 if [[ -z "$a" || -z "$b" ]]; then
     ffmpeg -v error -y -f lavfi -i 'testsrc2=s=320x568:r=30:d=2.3' \
         -an -c:v libx264 -pix_fmt yuv420p "$out/input-a.mp4"

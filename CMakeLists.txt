@@ -40,7 +40,11 @@ if(CUTKIND_BUILD_UI)
         target_compile_definitions(Cutkind PRIVATE CUTKIND_UI_TEST=1)
         add_test(NAME desktop-proof COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/ui-proof.sh"
             $<TARGET_FILE:Cutkind> "${CMAKE_CURRENT_BINARY_DIR}/desktop-proof")
-        set_tests_properties(desktop-proof PROPERTIES TIMEOUT 90
+        add_test(NAME transport-shortcuts COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/ui-proof.sh"
+            $<TARGET_FILE:Cutkind> "${CMAKE_CURRENT_BINARY_DIR}/transport-shortcuts" --transport-shortcuts)
+        set_tests_properties(desktop-proof PROPERTIES TIMEOUT 90)
+        set_tests_properties(transport-shortcuts PROPERTIES TIMEOUT 20)
+        set_tests_properties(desktop-proof transport-shortcuts PROPERTIES
             ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;SDL_AUDIODRIVER=dummy")
     endif()
     if(APPLE)

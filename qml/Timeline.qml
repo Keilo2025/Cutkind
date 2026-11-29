@@ -23,6 +23,10 @@ Rectangle {
     function clipColor(track) {
         return ["#24463e", "#3b315e", "#463453", "#63384f"][track]
     }
+    function stepFrame(direction) {
+        if (editor.duration > 0)
+            editor.seek(editor.position + direction)
+    }
     function seekAt(x) {
         editor.seek(Math.round(x / pixels))
     }
@@ -395,6 +399,7 @@ Rectangle {
                         }
                     }
                     Rectangle {
+                        objectName: "timelinePlayhead"
                         visible: editor.duration > 0
                         x: editor.position * timeline.pixels
                         z: 4
