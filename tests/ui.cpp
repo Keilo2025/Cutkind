@@ -6,6 +6,7 @@
 #include <QDragEnterEvent>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QKeySequence>
 #include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
@@ -112,7 +113,26 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                                  : pixel.blue() > 200 && pixel.red() < 50,
                       "The monitor does not show the playhead frame.");
             };
+            auto overlay = named(window, "shortcutOverlay");
+            const auto overlayVisible = [&] { return overlay->property("visible").toBool(); };
             editor.seek(89);
+            QTest::keyClick(window, Qt::Key_Question, Qt::ShiftModifier);
+            check(overlayVisible(), "Question mark did not open the shortcut overlay.");
+            press(Qt::Key_Right);
+            check(editor.position() == 89, "Transport ran behind the shortcut overlay.");
+            press(Qt::Key_Escape);
+            check(!overlayVisible(), "Escape did not close the shortcut overlay.");
+
+            const auto saveHint = item(window, "saveProject")->property("shortcutHint").toString();
+            const auto saveKeys = QKeySequence(QKeySequence::Save).toString(QKeySequence::NativeText);
+            check(!saveKeys.isEmpty() && saveHint.contains(saveKeys), "Save tooltip did not show the native shortcut.");
+            const auto redoHint = item(window, "redo")->property("shortcutHint").toString();
+            for (const auto &binding : QKeySequence::keyBindings(QKeySequence::Redo))
+                check(redoHint.contains(binding.toString(QKeySequence::NativeText)),
+                      "Redo tooltip did not show every native shortcut.");
+            check(item(window, "play")->property("shortcutHint").toString().contains("Space"),
+                  "Playback tooltip did not show its shortcut.");
+
             press(Qt::Key_Right);
             checkFrame(90);
             press(Qt::Key_Left);
@@ -169,6 +189,9 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             press(Qt::Key_Right);
             check(editor.position() == 20 && title->property("cursorPosition").toInt() == 3,
                   "Right did not move the text cursor without seeking.");
+            QTest::keyClick(window, Qt::Key_Question, Qt::ShiftModifier);
+            check(!overlayVisible() && title->property("text").toString() == "jkl?",
+                  "Question mark did not reach the title field.");
             return 0;
         }
         if (mode == "media-drag") {

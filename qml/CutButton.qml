@@ -8,6 +8,10 @@ Button {
     property bool selected: false
     property bool quiet: false
     property string toolIcon: ""
+    property string shortcutHint: ""
+    ToolTip.visible: hovered && shortcutHint.length > 0
+    ToolTip.delay: 500
+    ToolTip.text: shortcutHint
     readonly property color foreground: !enabled ? "#777184" : primary ? "#20122d" : "#f1eaf4"
     implicitHeight: 32
     leftPadding: 11

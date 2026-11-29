@@ -36,12 +36,123 @@ ApplicationWindow {
     readonly property bool fileCommandsAvailable: !editor.recoveryAvailable
                                                  && pendingAction === ""
                                                  && !replaceCaptionsDialog.visible
+                                                 && !shortcutOverlay.visible
     readonly property bool hasProjectFile: editor.projectUrl.toString().length > 0
     property var selected: editor.selection
     property color ink: "#f5eaf5"
     property color muted: "#b8a9c1"
     property color rose: "#f0b4ca"
     property var dialogSelections: ({})
+
+    component ShortcutEntry: Shortcut {
+        required property string label
+        property bool available: true
+        property string displayKeys: nativeText
+        enabled: available && !shortcutOverlay.visible
+        readonly property string tooltip: qsTr("%1 (%2)").arg(label).arg(displayKeys)
+    }
+
+    // Menu actions and focused controls own their bindings. Their entries supply
+    // the key and display text without registering a second window shortcut.
+    readonly property list<ShortcutEntry> shortcutEntries: [
+        ShortcutEntry { id: newProjectKey; label: qsTr("New project"); sequences: [StandardKey.New]; available: false },
+        ShortcutEntry { id: openProjectKey; label: qsTr("Open project"); sequences: [StandardKey.Open]; available: false },
+        ShortcutEntry { id: closeProjectKey; label: qsTr("Close project"); sequences: [StandardKey.Close]; available: false },
+        ShortcutEntry { id: saveProjectKey; label: qsTr("Save project"); sequences: [StandardKey.Save]; available: false },
+        ShortcutEntry { id: saveAsKey; label: qsTr("Save project as"); sequence: "Ctrl+Shift+S"; available: false },
+        ShortcutEntry { id: importMediaKey; label: qsTr("Import media"); sequence: "Ctrl+I"; available: false },
+        ShortcutEntry { id: exportVideoKey; label: qsTr("Export MP4"); sequence: "Ctrl+E"; available: false },
+        ShortcutEntry {
+            id: undoKey
+            label: qsTr("Undo")
+            sequences: [StandardKey.Undo]
+            displayKeys: shortcutText.standardBindings(sequences[0])
+            onActivated: editor.undo()
+        },
+        ShortcutEntry {
+            id: redoKey
+            label: qsTr("Redo")
+            sequences: [StandardKey.Redo]
+            displayKeys: shortcutText.standardBindings(sequences[0])
+            onActivated: editor.redo()
+        },
+        ShortcutEntry {
+            id: playKey
+            label: qsTr("Play / Pause")
+            sequence: "Space"
+            available: !window.editingText
+            onActivated: editor.togglePlayback()
+        },
+        ShortcutEntry {
+            id: previousFrameKey
+            label: qsTr("Previous frame")
+            sequence: "Left"
+            available: !window.editingText
+            onActivated: timeline.stepFrame(-1)
+        },
+        ShortcutEntry {
+            id: nextFrameKey
+            label: qsTr("Next frame")
+            sequence: "Right"
+            available: !window.editingText
+            onActivated: timeline.stepFrame(1)
+        },
+        ShortcutEntry {
+            label: qsTr("Play in reverse")
+            sequence: "J"
+            available: !window.editingText
+            autoRepeat: false
+            onActivated: editor.togglePlayback(-1)
+        },
+        ShortcutEntry {
+            label: qsTr("Pause playback")
+            sequence: "K"
+            available: !window.editingText
+            autoRepeat: false
+            onActivated: editor.togglePlayback(0)
+        },
+        ShortcutEntry {
+            label: qsTr("Play forward")
+            sequence: "L"
+            available: !window.editingText
+            autoRepeat: false
+            onActivated: editor.togglePlayback(1)
+        },
+        ShortcutEntry {
+            label: qsTr("Duplicate clip")
+            sequence: "Ctrl+D"
+            available: !window.editingText && !!window.selected.id
+            onActivated: editor.duplicateClip()
+        },
+        ShortcutEntry {
+            label: qsTr("Ripple delete clip")
+            sequence: "Shift+Delete"
+            available: !window.editingText && !!window.selected.id
+            onActivated: editor.rippleDelete()
+        },
+        ShortcutEntry {
+            label: qsTr("Trim clip start to playhead")
+            sequence: "Q"
+            available: !window.editingText && !!window.selected.id
+            onActivated: editor.trimToPlayhead(true)
+        },
+        ShortcutEntry {
+            label: qsTr("Trim clip end to playhead")
+            sequence: "W"
+            available: !window.editingText && !!window.selected.id
+            onActivated: editor.trimToPlayhead(false)
+        },
+        ShortcutEntry { id: editCaptionKey; label: qsTr("Edit focused caption"); sequence: "Return"; available: false },
+        ShortcutEntry {
+            label: qsTr("Show keyboard shortcuts")
+            // Some layouts report Shift alongside the question mark.
+            sequences: ["?", "Shift+?"]
+            available: !window.editingText
+            autoRepeat: false
+            onActivated: shortcutOverlay.open()
+        },
+        ShortcutEntry { id: dismissShortcutsKey; label: qsTr("Close keyboard shortcuts"); sequence: "Escape"; available: false }
+    ]
 
     function timecode(frame) {
         const marks = [Math.floor(frame / 108000), Math.floor(frame / 1800) % 60,
@@ -135,7 +246,7 @@ ApplicationWindow {
                     id: newProjectAction
                     objectName: "fileNew"
                     text: "&New Project"
-                    shortcut: StandardKey.New
+                    shortcut: newProjectKey.sequences[0]
                     enabled: window.fileCommandsAvailable
                     onTriggered: window.requestProjectChange("new")
                 }
@@ -145,7 +256,7 @@ ApplicationWindow {
                     id: openProjectAction
                     objectName: "fileOpen"
                     text: "&Open Project…"
-                    shortcut: StandardKey.Open
+                    shortcut: openProjectKey.sequences[0]
                     enabled: window.fileCommandsAvailable
                     onTriggered: window.selectFile(openDialog)
                 }
@@ -176,7 +287,7 @@ ApplicationWindow {
                 action: Action {
                     objectName: "fileClose"
                     text: "&Close Project"
-                    shortcut: StandardKey.Close
+                    shortcut: closeProjectKey.sequences[0]
                     enabled: window.fileCommandsAvailable && (window.hasProjectFile || editor.dirty)
                     onTriggered: window.requestProjectChange("close")
                 }
@@ -187,7 +298,7 @@ ApplicationWindow {
                     id: saveProjectAction
                     objectName: "fileSave"
                     text: "&Save"
-                    shortcut: StandardKey.Save
+                    shortcut: saveProjectKey.sequences[0]
                     enabled: window.fileCommandsAvailable
                     onTriggered: window.save()
                 }
@@ -196,7 +307,7 @@ ApplicationWindow {
                 action: Action {
                     objectName: "fileSaveAs"
                     text: "Save &As…"
-                    shortcut: "Ctrl+Shift+S"
+                    shortcut: saveAsKey.sequence
                     enabled: window.fileCommandsAvailable
                     onTriggered: window.saveAs()
                 }
@@ -208,7 +319,7 @@ ApplicationWindow {
                     action: Action {
                         id: importMediaAction
                         text: "&Media…"
-                        shortcut: "Ctrl+I"
+                        shortcut: importMediaKey.sequence
                         enabled: window.fileCommandsAvailable
                         onTriggered: window.selectFile(importDialog)
                     }
@@ -230,7 +341,7 @@ ApplicationWindow {
                         id: exportVideoAction
                         objectName: "fileExportVideo"
                         text: "&Video (MP4)…"
-                        shortcut: "Ctrl+E"
+                        shortcut: exportVideoKey.sequence
                         enabled: window.fileCommandsAvailable && editor.duration > 0
                                  && !editor.exporting && !editor.captionBusy
                         onTriggered: window.selectFile(exportDialog)
@@ -249,18 +360,60 @@ ApplicationWindow {
         }
     }
 
-    Shortcut { sequences: [StandardKey.Undo]; onActivated: editor.undo() }
-    Shortcut { sequences: [StandardKey.Redo]; onActivated: editor.redo() }
-    Shortcut { sequence: "Space"; enabled: !window.editingText; onActivated: editor.togglePlayback() }
-    Shortcut { sequence: "Left"; enabled: !window.editingText; onActivated: timeline.stepFrame(-1) }
-    Shortcut { sequence: "Right"; enabled: !window.editingText; onActivated: timeline.stepFrame(1) }
-    Shortcut { sequence: "J"; enabled: !window.editingText; autoRepeat: false; onActivated: editor.togglePlayback(-1) }
-    Shortcut { sequence: "K"; enabled: !window.editingText; autoRepeat: false; onActivated: editor.togglePlayback(0) }
-    Shortcut { sequence: "L"; enabled: !window.editingText; autoRepeat: false; onActivated: editor.togglePlayback(1) }
-    Shortcut { sequence: "Ctrl+D"; enabled: !window.editingText && !!window.selected.id; onActivated: editor.duplicateClip() }
-    Shortcut { sequence: "Shift+Delete"; enabled: !window.editingText && !!window.selected.id; onActivated: editor.rippleDelete() }
-    Shortcut { sequence: "Q"; enabled: !window.editingText && !!window.selected.id; onActivated: editor.trimToPlayhead(true) }
-    Shortcut { sequence: "W"; enabled: !window.editingText && !!window.selected.id; onActivated: editor.trimToPlayhead(false) }
+    Dialog {
+        id: shortcutOverlay
+        objectName: "shortcutOverlay"
+        anchors.centerIn: parent
+        width: Math.min(510, window.width - 48)
+        height: Math.min(660, window.height - 48)
+        title: qsTr("Keyboard shortcuts")
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside
+        standardButtons: Dialog.Close
+
+        background: Rectangle {
+            color: window.palette.window
+            radius: 8
+            border.color: "#584760"
+        }
+        contentItem: ScrollView {
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.vertical.policy: ScrollBar.AsNeeded
+            ColumnLayout {
+                width: parent.width
+                spacing: 0
+                Repeater {
+                    model: window.shortcutEntries
+                    delegate: RowLayout {
+                        required property ShortcutEntry modelData
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 24
+                        spacing: 16
+                        Label {
+                            Layout.fillWidth: true
+                            Layout.leftMargin: 8
+                            text: modelData.label
+                            color: window.ink
+                            elide: Text.ElideRight
+                        }
+                        Label {
+                            Layout.rightMargin: 12
+                            text: modelData.displayKeys
+                            color: window.rose
+                            font.pixelSize: 14
+                        }
+                    }
+                }
+            }
+            Shortcut {
+                sequence: dismissShortcutsKey.sequence
+                enabled: shortcutOverlay.visible
+                onActivated: shortcutOverlay.close()
+            }
+        }
+    }
 
     Native.FileDialog {
         id: importDialog
@@ -450,12 +603,12 @@ ApplicationWindow {
                     font.pixelSize: 13
                 }
                 Item { Layout.fillWidth: true }
-                CutButton { objectName: "newProject"; text: "New"; quiet: true; action: newProjectAction }
-                CutButton { objectName: "openProject"; text: "Open"; quiet: true; action: openProjectAction }
-                CutButton { objectName: "saveProject"; text: "Save"; quiet: true; action: saveProjectAction }
+                CutButton { objectName: "newProject"; shortcutHint: newProjectKey.tooltip; text: "New"; quiet: true; action: newProjectAction }
+                CutButton { objectName: "openProject"; shortcutHint: openProjectKey.tooltip; text: "Open"; quiet: true; action: openProjectAction }
+                CutButton { objectName: "saveProject"; shortcutHint: saveProjectKey.tooltip; text: "Save"; quiet: true; action: saveProjectAction }
                 Rectangle { width: 1; height: 22; color: "#584760" }
-                CutButton { objectName: "undo"; text: "Undo"; toolIcon: "undo"; quiet: true; enabled: editor.canUndo; onClicked: editor.undo() }
-                CutButton { objectName: "redo"; text: "Redo"; toolIcon: "redo"; quiet: true; enabled: editor.canRedo; onClicked: editor.redo() }
+                CutButton { objectName: "undo"; shortcutHint: undoKey.tooltip; text: "Undo"; toolIcon: "undo"; quiet: true; enabled: editor.canUndo; onClicked: editor.undo() }
+                CutButton { objectName: "redo"; shortcutHint: redoKey.tooltip; text: "Redo"; toolIcon: "redo"; quiet: true; enabled: editor.canRedo; onClicked: editor.redo() }
                 CutButton {
                     objectName: "captionsPanel"
                     text: "Captions"
@@ -467,6 +620,7 @@ ApplicationWindow {
                     objectName: "exportVideo"
                     text: "Export MP4"
                     primary: true
+                    shortcutHint: exportVideoKey.tooltip
                     action: exportVideoAction
                 }
             }
@@ -489,7 +643,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Label { text: "Media"; color: window.ink; font.pixelSize: 16; font.weight: Font.DemiBold }
                         Item { Layout.fillWidth: true }
-                        CutButton { objectName: "importMedia"; text: "+ Import"; action: importMediaAction }
+                        CutButton { objectName: "importMedia"; shortcutHint: importMediaKey.tooltip; text: "+ Import"; action: importMediaAction }
                     }
                     Label {
                         Layout.fillWidth: true
@@ -718,9 +872,9 @@ ApplicationWindow {
                             anchors.rightMargin: 11
                             Label { text: window.timecode(editor.position); color: window.rose; font.family: "Menlo"; font.pixelSize: 12 }
                             Item { Layout.fillWidth: true }
-                            CutButton { toolIcon: "previous"; Accessible.name: "Previous frame"; enabled: editor.position > 0; onClicked: timeline.stepFrame(-1) }
-                            CutButton { objectName: "play"; text: editor.playing ? "Pause" : "Play"; toolIcon: editor.playing ? "pause" : "play"; enabled: editor.duration > 0; onClicked: editor.togglePlayback() }
-                            CutButton { toolIcon: "next"; Accessible.name: "Next frame"; enabled: editor.position + 1 < editor.duration; onClicked: timeline.stepFrame(1) }
+                            CutButton { toolIcon: "previous"; shortcutHint: previousFrameKey.tooltip; Accessible.name: previousFrameKey.label; enabled: editor.position > 0; onClicked: timeline.stepFrame(-1) }
+                            CutButton { objectName: "play"; shortcutHint: playKey.tooltip; text: editor.playing ? "Pause" : "Play"; toolIcon: editor.playing ? "pause" : "play"; enabled: editor.duration > 0; onClicked: editor.togglePlayback() }
+                            CutButton { toolIcon: "next"; shortcutHint: nextFrameKey.tooltip; Accessible.name: nextFrameKey.label; enabled: editor.position + 1 < editor.duration; onClicked: timeline.stepFrame(1) }
                             Item { Layout.fillWidth: true }
                             Label { text: window.timecode(editor.duration); color: window.muted; font.family: "Menlo"; font.pixelSize: 12 }
                         }
@@ -731,6 +885,7 @@ ApplicationWindow {
             CaptionPanel {
                 id: captionsPanel
                 host: window
+                editCaptionSequence: editCaptionKey.sequence
                 importAction: importCaptionsAction
                 exportAction: exportCaptionsAction
                 visible: window.captionsOpen

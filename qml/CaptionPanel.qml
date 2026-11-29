@@ -6,6 +6,7 @@ import QtQuick.Dialogs as Native
 
 Rectangle {
     id: panel
+    required property var editCaptionSequence
     objectName: "captionPanelContent"
     required property var host
     required property Action importAction
@@ -184,7 +185,11 @@ Rectangle {
                 Accessible.role: Accessible.Button
                 Accessible.name: panel.host.timecode(modelData.start) + " " + modelData.text
                 Accessible.onPressAction: panel.showCue(cueButton.modelData, true)
-                Keys.onReturnPressed: panel.showCue(cueButton.modelData, true)
+                Shortcut {
+                    sequence: panel.editCaptionSequence
+                    enabled: cueButton.activeFocus && cueButton.visible
+                    onActivated: panel.showCue(cueButton.modelData, true)
+                }
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 9

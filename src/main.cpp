@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QKeySequence>
 #include <QLockFile>
 #include <QMessageBox>
 #include <QQmlApplicationEngine>
@@ -16,6 +17,18 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
 #endif
 
 namespace {
+class ShortcutText final : public QObject {
+    Q_OBJECT
+public:
+    Q_INVOKABLE QString standardBindings(int key) const
+    {
+        QStringList labels;
+        for (const auto &binding : QKeySequence::keyBindings(QKeySequence::StandardKey(key)))
+            labels.append(binding.toString(QKeySequence::NativeText));
+        return labels.join(QStringLiteral(" / "));
+    }
+};
+
 class ImageProvider final : public QQuickImageProvider {
 public:
     explicit ImageProvider(std::shared_ptr<cutkind::Images> images)
@@ -66,9 +79,11 @@ int main(int argc, char **argv)
     }
     const auto images = std::make_shared<cutkind::Images>();
     cutkind::Editor editor(QDir(folder).filePath("recovery.cutkind"), images);
+    ShortcutText shortcutText;
     QQmlApplicationEngine qml;
     qml.addImageProvider("cutkind", new ImageProvider(images));
     qml.rootContext()->setContextProperty("editor", &editor);
+    qml.rootContext()->setContextProperty("shortcutText", &shortcutText);
     qml.load(QUrl(QStringLiteral("qrc:/cutkind/Main.qml")));
     if (qml.rootObjects().isEmpty())
         return 1;
@@ -81,3 +96,5 @@ int main(int argc, char **argv)
         editor.openProject(QUrl::fromLocalFile(QFileInfo(args.at(1)).absoluteFilePath()));
     return app.exec();
 }
+
+#include "main.moc"
