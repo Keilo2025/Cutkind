@@ -70,6 +70,8 @@ choose your model in the Captions panel.
    clip. Enable **Fade audio too** if the upper clip’s sound should fade with it.
    Set zoom and offsets at two or more playhead positions with **Add key** to
    animate framing. **Set static framing** applies one setting across the clip.
+   Use **Image adjustments** to apply brightness, contrast, and saturation to
+   a video or still image. **Reset** restores the clip's neutral settings.
 6. Choose **File → Save** to save a `.cutkind` project. **Save As…** writes a
    separate copy and makes it the current project. Use **Link** in the media
    bin after moving an imported file.

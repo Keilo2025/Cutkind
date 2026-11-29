@@ -22,9 +22,16 @@ QJsonObject saveEffects(const ClipEffects &effects)
     QJsonArray keys;
     for (const auto &key : effects.framing)
         keys.append(QJsonObject{{"frame", key.frame}, {"x", key.x}, {"y", key.y}, {"zoom", key.zoom}});
-    return {{"speed", effects.speed}, {"fadeIn", effects.fadeIn}, {"fadeOut", effects.fadeOut},
-            {"fadeAudio", effects.fadeAudio}, {"fill", effects.fill},
-            {"transition", int(effects.transition)}, {"framing", keys}};
+    QJsonObject fields{{"speed", effects.speed}, {"fadeIn", effects.fadeIn}, {"fadeOut", effects.fadeOut},
+                       {"fadeAudio", effects.fadeAudio}, {"fill", effects.fill},
+                       {"transition", int(effects.transition)}, {"framing", keys}};
+    const auto &adjustments = effects.imageAdjustments;
+    if (adjustments != ImageAdjustments{}) {
+        fields.insert("imageAdjustments", QJsonObject{{"brightness", adjustments.brightness},
+                                                     {"contrast", adjustments.contrast},
+                                                     {"saturation", adjustments.saturation}});
+    }
+    return fields;
 }
 
 bool readEffects(const QJsonValue &value, ClipEffects &effects)
@@ -40,6 +47,12 @@ bool readEffects(const QJsonValue &value, ClipEffects &effects)
     effects.fadeAudio = fields["fadeAudio"].toBool();
     effects.fill = fields["fill"].toBool();
     effects.transition = Transition(transition);
+    if (fields.contains("imageAdjustments")) {
+        const auto adjustments = fields["imageAdjustments"].toObject();
+        effects.imageAdjustments = {adjustments["brightness"].toInt(101),
+                                    adjustments["contrast"].toInt(101),
+                                    adjustments["saturation"].toInt(101)};
+    }
     for (const auto &value : fields["framing"].toArray()) {
         const auto key = value.toObject();
         effects.framing.append({key["frame"].toInt(-1), key["x"].toInt(101),
@@ -50,6 +63,12 @@ bool readEffects(const QJsonValue &value, ClipEffects &effects)
 }
 
 QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+
+bool ImageAdjustments::isValid() const
+{
+    const auto inRange = [](int value) { return value >= -100 && value <= 100; };
+    return inRange(brightness) && inRange(contrast) && inRange(saturation);
+}
 
 FramingKey ClipEffects::framingAt(int frame) const
 {
@@ -91,7 +110,9 @@ bool Project::canPlace(const Clip &clip) const
         || clip.effects.speed < 25 || clip.effects.speed > 400
         || clip.effects.fadeIn < 0 || clip.effects.fadeIn > maxFrames
         || clip.effects.fadeOut < 0 || clip.effects.fadeOut > maxFrames
-        || clip.effects.framing.size() > 5000)
+        || clip.effects.framing.size() > 5000 || !clip.effects.imageAdjustments.isValid()
+        || ((clip.asset == -1 || clip.track == Track::Audio)
+            && clip.effects.imageAdjustments != ImageAdjustments{}))
         return false;
 
     int previousKey = -1;

@@ -281,9 +281,31 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             item(window, "fadeIn")->setProperty("value", 6);
             click(window, "applyFades");
             check(editor.selection().value("fadeIn").toInt() == 6, "Fade control did not update the clip.");
-            editor.seek(12);
-            const auto viewport = item(window, "effectsScroll")->property("contentItem").value<QObject *>();
+            const auto adjustmentButton = item(window, "applyImageAdjustments");
+            item(window, "imageBrightness")->setProperty("value", 30);
+            item(window, "imageContrast")->setProperty("value", 25);
+            item(window, "imageSaturation")->setProperty("value", -100);
+            const auto viewport = item(window, "effectsScroll")->property("contentItem").value<QQuickItem *>();
             check(viewport, "Effects scroll view is missing its viewport.");
+            const auto buttonY = adjustmentButton->mapToItem(viewport, {0, 0}).y();
+            viewport->setProperty("contentY", buttonY - 150);
+            QTest::qWait(80);
+            click(window, "applyImageAdjustments");
+            check(editor.selection().value("brightness").toInt() == 30
+                      && editor.selection().value("contrast").toInt() == 25
+                      && editor.selection().value("saturation").toInt() == -100,
+                  "Image adjustment controls did not update the video clip.");
+            check(window->grabWindow().save(dir.filePath("image-adjustments.png")), "Missing image adjustments screenshot.");
+            click(window, "resetImageAdjustments");
+            check(editor.selection().value("brightness").toInt() == 0
+                      && editor.selection().value("contrast").toInt() == 0
+                      && editor.selection().value("saturation").toInt() == 0,
+                  "Reset did not restore neutral image settings.");
+            click(window, "undo");
+            check(editor.selection().value("brightness").toInt() == 30, "Undo did not restore the adjustments.");
+            click(window, "redo");
+            check(editor.selection().value("brightness").toInt() == 0, "Redo did not restore the reset.");
+            editor.seek(12);
             viewport->setProperty("contentY", viewport->property("contentHeight").toReal()
                                                - viewport->property("height").toReal());
             QTest::qWait(80);
@@ -405,6 +427,8 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
         click(window, "deleteClip");
         click(window, "assetAction3");
         check(editor.selection().value("kind").toString() == "Image", "Still image placement failed.");
+        click(window, "effectsTab");
+        check(item(window, "imageBrightness")->isVisible(), "Image adjustments are missing for the still clip.");
         click(window, "deleteClip");
         check(editor.duration() == 60 && editor.clips().size() == 3, "Extra media was not removed.");
 

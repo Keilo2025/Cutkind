@@ -88,6 +88,7 @@ public:
     Q_INVOKABLE void trimToPlayhead(bool leading);
     Q_INVOKABLE void setClipSpeed(int speed);
     Q_INVOKABLE void setClipFades(int fadeIn, int fadeOut, int transition, bool fadeAudio);
+    Q_INVOKABLE void setClipImageAdjustments(int brightness, int contrast, int saturation);
     Q_INVOKABLE QVariantMap framingAtPlayhead() const;
     Q_INVOKABLE void setClipFraming(bool fill, int x, int y, int zoom, bool keyframe);
     Q_INVOKABLE void removeFramingKey();

@@ -130,6 +130,67 @@ bool proveEffects(const QDir &folder, const Asset &bed, QString &error)
     return true;
 }
 
+bool proveImageAdjustments(const QDir &folder, const Asset &video, QString &error)
+{
+    const auto path = folder.filePath("adjustment-still.png");
+    QImage still(320, 180, QImage::Format_RGBA8888);
+    for (int y = 0; y < still.height(); ++y) {
+        for (int x = 0; x < still.width(); ++x) {
+            const int gray = x < 240 ? 72 : 180;
+            still.setPixelColor(x, y, QColor(gray, gray, gray, x < 160 ? 0 : 255));
+        }
+    }
+    if (!still.save(path)) {
+        error = "Could not write the transparent adjustment fixture.";
+        return false;
+    }
+
+    Project project;
+    project.vertical = false;
+    project.assets = {video, {path, Kind::Image, maxFrames}};
+    project.clips = {{newId(), 0, Track::Video, 0, 5, 30},
+                     {newId(), 1, Track::UpperVideo, 0, 8, 10},
+                     {newId(), 1, Track::UpperVideo, 10, 8, 10},
+                     {newId(), 0, Track::UpperVideo, 20, 5, 10}};
+    project.clips[2].effects.imageAdjustments = {20, 65, 0};
+    project.clips[3].effects.imageAdjustments.saturation = -100;
+    const auto saved = folder.filePath("adjustments.cutkind");
+    Project loaded;
+    if (!project.save(saved, error) || !Project::load(saved, loaded, error) || loaded.clips != project.clips) {
+        error = "Image adjustments did not round-trip.";
+        return false;
+    }
+
+    Engine preview(loaded, true);
+    const auto neutral = preview.seek(5);
+    const auto adjusted = preview.seek(15);
+    const auto desaturated = preview.seek(25);
+    if (neutral.isNull() || adjusted.isNull() || desaturated.isNull()) {
+        error = "Could not render the image adjustment preview.";
+        return false;
+    }
+    const auto sample = [](const QImage &image, int eighth) {
+        return image.pixelColor(image.width() * eighth / 8, image.height() / 2);
+    };
+    const auto lower = sample(adjusted, 3);
+    const auto dark = sample(adjusted, 5);
+    const auto light = sample(adjusted, 7);
+    const auto mono = sample(desaturated, 4);
+    if (lower.red() < 220 || lower.green() > 20 || lower.blue() > 20
+        || std::abs(dark.red() - sample(neutral, 5).red()) > 20
+        || light.red() < sample(neutral, 7).red() + 40
+        || mono.red() > 180 || mono.red() < 25 || std::abs(mono.red() - mono.green()) > 5
+        || std::abs(mono.green() - mono.blue()) > 5) {
+        error = QStringLiteral("Unexpected adjustment preview: transparent %1, dark %2, light %3, video %4.")
+                    .arg(lower.name(), dark.name(), light.name(), mono.name());
+        return false;
+    }
+
+    std::atomic_bool cancel = false;
+    Engine render(loaded, false);
+    return render.exportMp4(folder.filePath("adjustments.mp4"), cancel, [](int) {}, error);
+}
+
 int main(int argc, char **argv)
 {
     QApplication app(argc, argv);
@@ -197,7 +258,8 @@ int main(int argc, char **argv)
         return fail();
     if (!titledFrame.save(folder.filePath("overlay.png")))
         return fail();
-    if (!proveEffects(folder, reopened.assets[2], error))
+    if (!proveEffects(folder, reopened.assets[2], error)
+        || !proveImageAdjustments(folder, reopened.assets[0], error))
         return fail();
     return 0;
 }

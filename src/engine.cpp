@@ -125,6 +125,14 @@ void applyEffects(Mlt::Producer &source, Mlt::Profile &profile, const Clip &clip
                   Kind kind, const QString &path)
 {
     const auto &effects = clip.effects;
+    const auto &adjustments = effects.imageAdjustments;
+    if ((kind == Kind::Image || kind == Kind::Video) && adjustments != ImageAdjustments{}) {
+        Mlt::Filter color(profile, "avfilter.eq");
+        color.set("av.brightness", adjustments.brightness / 200.0);
+        color.set("av.contrast", 1.0 + adjustments.contrast / 100.0);
+        color.set("av.saturation", 1.0 + adjustments.saturation / 100.0);
+        source.attach(color);
+    }
     const FadeEnvelope fade{clip.frames - 1, std::min(effects.fadeIn, clip.frames - 1),
                            std::min(effects.fadeOut, clip.frames - 1)};
     const bool fading = fade.in || fade.out;
@@ -200,6 +208,11 @@ bool startEngine(QString &error)
     Mlt::Filter volume(*profile, "volume");
     if (!encoder.is_valid() || !playback.is_valid() || !blend.is_valid() || !volume.is_valid()) {
         error = QStringLiteral("Cutkind needs MLT’s FFmpeg, SDL 2, Qt 6 and Normalize modules.");
+        return false;
+    }
+    Mlt::Filter color(*profile, "avfilter.eq");
+    if (!color.is_valid()) {
+        error = QStringLiteral("Cutkind needs the eq filter in MLT’s FFmpeg module.");
         return false;
     }
     return true;

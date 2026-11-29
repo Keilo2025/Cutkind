@@ -21,6 +21,15 @@ struct FramingKey {
     bool operator==(const FramingKey &) const = default;
 };
 
+struct ImageAdjustments {
+    int brightness = 0;
+    int contrast = 0;
+    int saturation = 0;
+
+    bool isValid() const;
+    bool operator==(const ImageAdjustments &) const = default;
+};
+
 struct ClipEffects {
     int speed = 100;
     int fadeIn = 0;
@@ -29,6 +38,7 @@ struct ClipEffects {
     bool fill = false;
     Transition transition = Transition::Dissolve;
     QVector<FramingKey> framing;
+    ImageAdjustments imageAdjustments;
 
     FramingKey framingAt(int frame) const;
     bool operator==(const ClipEffects &) const = default;

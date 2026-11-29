@@ -26,6 +26,8 @@ ffmpeg -v error -y -i "$out/landscape.mp4" -vf 'select=eq(n\,12),scale=640:360' 
     -frames:v 1 -update 1 "$out/overlay-export.png"
 ffmpeg -v error -y -i "$out/effects.mp4" -vf 'select=eq(n\,0)+eq(n\,5)+eq(n\,12),scale=2:2' \
     -fps_mode passthrough -frames:v 3 -an -pix_fmt rgb24 -f rawvideo "$out/effects.rgb"
+ffmpeg -v error -y -i "$out/adjustments.mp4" -vf 'select=eq(n\,5)+eq(n\,15)+eq(n\,25),scale=16:8:flags=neighbor' \
+    -fps_mode passthrough -frames:v 3 -an -pix_fmt rgb24 -f rawvideo "$out/adjustments.rgb"
 ffmpeg -v error -y -i "$out/effects.mp4" -vn -ac 1 -f f32le "$out/effects.pcm"
 python3 - "$out" <<'PY'
 import array
@@ -46,12 +48,28 @@ first, middle, filled = ((out / 'effects.rgb').read_bytes()[offset:offset + 3] f
 assert first[0] > 220 and first[2] < 20, first
 assert middle[0] > 95 and middle[2] > 95, middle
 assert filled[2] > 220 and filled[0] < 20, filled
+adjustments = (out / 'adjustments.rgb').read_bytes()
+assert len(adjustments) == 3 * 16 * 8 * 3, 'Missing image adjustment frames'
+
+def adjustment_pixel(frame, x):
+    offset = ((frame * 8 + 4) * 16 + x) * 3
+    return tuple(adjustments[offset:offset + 3])
+
+lower = adjustment_pixel(1, 6)
+assert lower[0] > 215 and max(lower[1:]) < 20, lower
+neutral_dark, adjusted_dark = (adjustment_pixel(frame, 10)[0] for frame in (0, 1))
+neutral_light, adjusted_light = (adjustment_pixel(frame, 14)[0] for frame in (0, 1))
+assert abs(adjusted_dark - neutral_dark) < 20, (neutral_dark, adjusted_dark)
+assert adjusted_light - neutral_light > 40, (neutral_light, adjusted_light)
+mono = adjustment_pixel(2, 8)
+assert 25 < min(mono) and max(mono) < 180 and max(mono) - min(mono) < 6, mono
 samples = array.array('f', (out / 'effects.pcm').read_bytes())
 peak = max(map(abs, samples[20000:25000]))
 assert peak > 0.04, peak
 assert max(map(abs, samples[:1600])) < peak / 3, 'Audio fade in is missing'
 assert max(map(abs, samples[46400:48000])) < peak / 3, 'Audio fade out is missing'
 print('Verified preview and MP4 dissolve, canvas fill, audio fades, transform keyframes, and retimed source frames.')
+print('Verified still-image brightness and contrast, video saturation, and transparent compositing in MP4.')
 print('1920 × 1080 landscape export with overlapping video tracks and a title.')
 print('1080 × 1920 H.264, 2.00 s, AAC 48 kHz. Distinct frames on both sides of the cut.')
 PY

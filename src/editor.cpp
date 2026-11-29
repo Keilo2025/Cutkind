@@ -123,6 +123,7 @@ QVariantMap Editor::describe(const Clip &clip) const
     const auto key = asset ? thumbnailKey(asset->path) : QString{};
     const QMutexLocker lock(&images_->mutex);
     const bool missing = asset && !QFileInfo(asset->path).isReadable();
+    const auto &adjustments = clip.effects.imageAdjustments;
     return {{"id", clip.id}, {"name", asset ? QFileInfo(asset->path).fileName() : clip.text},
             {"kind", mediaLabel(asset ? asset->kind : Kind::Title)}, {"track", int(clip.track)},
             {"start", clip.start}, {"in", clip.in}, {"frames", clip.frames},
@@ -130,6 +131,8 @@ QVariantMap Editor::describe(const Clip &clip) const
             {"speed", clip.effects.speed}, {"fadeIn", clip.effects.fadeIn},
             {"fadeOut", clip.effects.fadeOut}, {"fadeAudio", clip.effects.fadeAudio},
             {"transition", int(clip.effects.transition)}, {"fill", clip.effects.fill},
+            {"brightness", adjustments.brightness}, {"contrast", adjustments.contrast},
+            {"saturation", adjustments.saturation},
             {"missing", missing}, {"thumbnail", !missing && images_->thumbnails.contains(key)
                 ? QStringLiteral("image://cutkind/") + key : QString{}}};
 }
@@ -524,6 +527,18 @@ void Editor::setClipFades(int fadeIn, int fadeOut, int transition, bool fadeAudi
     clip.effects.fadeOut = std::clamp(fadeOut, 0, clip.frames - 1);
     clip.effects.transition = Transition(transition);
     clip.effects.fadeAudio = fadeAudio;
+    replaceClip(clip);
+}
+
+void Editor::setClipImageAdjustments(int brightness, int contrast, int saturation)
+{
+    const auto selected = findClip(selectionId_);
+    const ImageAdjustments adjustments{brightness, contrast, saturation};
+    if (!selected || selected->asset < 0 || selected->track == Track::Audio || !adjustments.isValid())
+        return;
+
+    auto clip = *selected;
+    clip.effects.imageAdjustments = adjustments;
     replaceClip(clip);
 }
 

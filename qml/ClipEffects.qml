@@ -9,6 +9,7 @@ ColumnLayout {
     required property color muted
     property bool visual: selectedClip.kind !== "Audio"
     property bool speedSupported: selectedClip.kind === "Video" || selectedClip.kind === "Audio"
+    property bool imageAdjustmentsSupported: selectedClip.kind === "Video" || selectedClip.kind === "Image"
     property var framing: ({})
     spacing: 7
 
@@ -17,6 +18,12 @@ ColumnLayout {
         horizontal.value = framing.x ?? 0
         vertical.value = framing.y ?? 0
         zoom.value = framing.zoom ?? 100
+    }
+
+    function loadImageAdjustments() {
+        brightness.value = selectedClip.brightness ?? 0
+        contrast.value = selectedClip.contrast ?? 0
+        saturation.value = selectedClip.saturation ?? 0
     }
 
     function loadClip() {
@@ -28,6 +35,7 @@ ColumnLayout {
         transition.currentIndex = selectedClip.transition ?? 0
         audioFade.checked = selectedClip.fadeAudio ?? false
         scaleMode.currentIndex = selectedClip.fill ? 1 : 0
+        loadImageAdjustments()
         loadFraming()
     }
 
@@ -111,6 +119,61 @@ ColumnLayout {
         onClicked: {
             forceActiveFocus()
             editor.setClipFades(enter.value, leave.value, transition.currentIndex, audioFade.checked)
+        }
+    }
+
+    Section { text: qsTr("Image adjustments"); visible: panel.imageAdjustmentsSupported }
+    GridLayout {
+        visible: panel.imageAdjustmentsSupported
+        columns: 3
+        Layout.fillWidth: true
+
+        component AdjustmentSlider: Slider {
+            from: -100
+            to: 100
+            stepSize: 1
+            snapMode: Slider.SnapAlways
+            Layout.fillWidth: true
+        }
+
+        component AdjustmentValue: FieldLabel {
+            Layout.preferredWidth: 31
+            horizontalAlignment: Text.AlignRight
+        }
+
+        FieldLabel { text: qsTr("Brightness") }
+        AdjustmentSlider { id: brightness; objectName: "imageBrightness"; Accessible.name: qsTr("Brightness") }
+        AdjustmentValue { text: brightness.value }
+        FieldLabel { text: qsTr("Contrast") }
+        AdjustmentSlider { id: contrast; objectName: "imageContrast"; Accessible.name: qsTr("Contrast") }
+        AdjustmentValue { text: contrast.value }
+        FieldLabel { text: qsTr("Saturation") }
+        AdjustmentSlider { id: saturation; objectName: "imageSaturation"; Accessible.name: qsTr("Saturation") }
+        AdjustmentValue { text: saturation.value }
+    }
+    RowLayout {
+        visible: panel.imageAdjustmentsSupported
+        Layout.fillWidth: true
+        Item { Layout.fillWidth: true }
+        CutButton {
+            objectName: "resetImageAdjustments"
+            text: qsTr("Reset")
+            Accessible.name: qsTr("Reset image adjustments")
+            enabled: brightness.value !== 0 || contrast.value !== 0 || saturation.value !== 0
+                     || !!panel.selectedClip.brightness || !!panel.selectedClip.contrast || !!panel.selectedClip.saturation
+            onClicked: {
+                editor.setClipImageAdjustments(0, 0, 0)
+                panel.loadImageAdjustments()
+            }
+        }
+        CutButton {
+            objectName: "applyImageAdjustments"
+            text: qsTr("Apply")
+            Accessible.name: qsTr("Apply image adjustments")
+            enabled: brightness.value !== panel.selectedClip.brightness
+                     || contrast.value !== panel.selectedClip.contrast
+                     || saturation.value !== panel.selectedClip.saturation
+            onClicked: editor.setClipImageAdjustments(brightness.value, contrast.value, saturation.value)
         }
     }
 
