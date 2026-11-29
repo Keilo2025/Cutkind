@@ -1,0 +1,10 @@
+/build*/
+/.deps/
+/artifacts/
+/graft/.cache/
+/CMakeUserPresets.json
+*.cutkind
+.DS_Store
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

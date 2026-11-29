@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "engine.h"
+#include <QDir>
+#include <QApplication>
+#include <QTextStream>
+#include <cstdlib>
+#include <limits>
+
+using namespace cutkind;
+
+bool proveSpeed(const Asset &motion, QString &error)
+{
+    Project timing;
+    timing.vertical = false;
+    timing.assets = {motion};
+    timing.clips = {{newId(), 0, Track::Video, 0, 0, 60}};
+    Engine original(timing, true);
+    timing.clips[0].effects.speed = 200;
+    timing.clips[0].in = 6;
+    timing.clips[0].frames = 20;
+    Engine faster(timing, true);
+    timing.clips[0].effects.speed = 50;
+    timing.clips[0].in = 12;
+    timing.clips[0].frames = 48;
+    Engine slower(timing, true);
+    const auto nearest = [&](const QImage &target) {
+        int closest = -1;
+        qint64 best = std::numeric_limits<qint64>::max();
+        for (int frame = 0; frame < 55; ++frame) {
+            const auto reference = original.seek(frame);
+            qint64 distance = 0;
+            for (int y = 8; y < target.height(); y += 16) {
+                for (int x = 8; x < target.width(); x += 16) {
+                    const auto a = reference.pixelColor(x, y);
+                    const auto b = target.pixelColor(x, y);
+                    distance += abs(a.red() - b.red()) + abs(a.green() - b.green()) + abs(a.blue() - b.blue());
+                }
+            }
+            if (distance < best) {
+                closest = frame;
+                best = distance;
+            }
+        }
+        return closest;
+    };
+    const auto fast = faster.seek(10);
+    const auto slow = slower.seek(12);
+    if (!faster.error().isEmpty() || !slower.error().isEmpty() || fast.isNull() || slow.isNull()
+        || original.seek(32) != fast || original.seek(12) != slow) {
+        error = QStringLiteral("Timewarp selected frames %1 and %2, expected 32 and 12. %3 %4")
+                    .arg(fast.isNull() ? -1 : nearest(fast)).arg(slow.isNull() ? -1 : nearest(slow))
+                    .arg(faster.error(), slower.error());
+        return false;
+    }
+    return true;
+}
+
+bool proveEffects(const QDir &folder, const Asset &bed, QString &error)
+{
+    const auto still = [&](const QString &name, QSize size, const QColor &color) {
+        const auto path = folder.filePath(name);
+        QImage image(size, QImage::Format_RGB32);
+        image.fill(color);
+        if (!image.save(path))
+            return QString{};
+        return path;
+    };
+    const auto red = still("base-red.png", {180, 320}, Qt::red);
+    const auto blue = still("wide-blue.png", {320, 180}, Qt::blue);
+    if (red.isEmpty() || blue.isEmpty()) {
+        error = "Could not write effect test images.";
+        return false;
+    }
+
+    Project project;
+    project.assets = {{red, Kind::Image, maxFrames}, {blue, Kind::Image, maxFrames}, bed};
+    project.clips = {{newId(), 0, Track::Video, 0, 0, 30},
+                     {newId(), 1, Track::UpperVideo, 0, 5, 30},
+                     {newId(), 2, Track::Audio, 0, 5, 30}};
+    project.clips[1].effects.fill = true;
+    project.clips[1].effects.fadeIn = 10;
+    project.clips[2].effects.fadeIn = 10;
+    project.clips[2].effects.fadeOut = 10;
+    const auto saved = folder.filePath("effects.cutkind");
+    Project reopened;
+    if (!project.save(saved, error) || !Project::load(saved, reopened, error)
+        || reopened.clips != project.clips) {
+        error = "Clip effects did not round-trip.";
+        return false;
+    }
+
+    const auto sample = [](Engine &engine, int frame, int x = 50, int y = 50) {
+        const auto image = engine.seek(frame);
+        return image.isNull() ? QColor{} : image.pixelColor(image.width() * x / 100, image.height() * y / 100);
+    };
+    Engine transition(reopened, true);
+    const auto first = sample(transition, 0);
+    const auto middle = sample(transition, 5);
+    const auto filled = sample(transition, 12, 50, 10);
+    if (first.red() < 220 || first.blue() > 20 || middle.red() < 95 || middle.blue() < 95
+        || filled.blue() < 220 || filled.red() > 20) {
+        error = QStringLiteral("Dissolve or fill produced wrong colors: %1, %2, %3.")
+                    .arg(first.name(), middle.name(), filled.name());
+        return false;
+    }
+
+    std::atomic_bool cancel = false;
+    Engine render(reopened, false);
+    if (!render.exportMp4(folder.filePath("effects.mp4"), cancel, [](int) {}, error))
+        return false;
+
+    reopened.clips[1].effects.transition = Transition::FadeThroughBlack;
+    Engine dip(reopened, true);
+    const auto black = sample(dip, 0);
+    if (black.red() > 20 || black.green() > 20 || black.blue() > 20) {
+        error = QStringLiteral("Fade through black started at %1.").arg(black.name());
+        return false;
+    }
+
+    auto &effects = reopened.clips[1].effects;
+    effects = {};
+    effects.framing = {{5, -35, 0, 80}, {25, 35, 0, 80}};
+    Engine animated(reopened, true);
+    if (sample(animated, 0, 25).blue() < 220 || sample(animated, 10, 50).blue() < 220
+        || sample(animated, 20, 75).blue() < 220 || sample(animated, 20, 25).red() < 220) {
+        error = "Framing keyframes did not interpolate over the trimmed clip.";
+        return false;
+    }
+
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    const auto args = app.arguments();
+    if (args.size() != 6)
+        return 2;
+    QString error;
+    const auto fail = [&] {
+        QTextStream(stderr) << error << Qt::endl;
+        return 1;
+    };
+    if (!startEngine(error))
+        return fail();
+    const auto motion = inspectMedia(args[5], error);
+    if (!motion || !proveSpeed(*motion, error))
+        return fail();
+
+    Project project;
+    for (int argument = 1; argument <= 3; ++argument) {
+        const auto asset = inspectMedia(args[argument], error);
+        if (!asset || asset->frames < 60)
+            return fail();
+        project.assets.append(*asset);
+    }
+    project.clips = {{newId(), 0, Track::Video, 0, 12, 30},
+                     {newId(), 1, Track::Video, 30, 15, 30},
+                     {newId(), 2, Track::Audio, 0, 0, 60}};
+    const QDir folder(args[4]);
+    const auto file = folder.filePath("proof.cutkind");
+    if (!project.save(file, error))
+        return fail();
+    Project reopened;
+    if (!Project::load(file, reopened, error) || reopened.clips != project.clips)
+        return fail();
+    Engine preview(reopened, true);
+    Engine render(reopened, false);
+    if (!(error = preview.error()).isEmpty() || !(error = render.error()).isEmpty())
+        return fail();
+    if (!preview.seek(29).save(folder.filePath("before.png"))
+        || !preview.seek(30).save(folder.filePath("after.png"))) {
+        error = "Scrubbed frames could not be saved.";
+        return fail();
+    }
+    std::atomic_bool cancel = false;
+    if (!render.exportMp4(folder.filePath("proof.mp4"), cancel, [](int) {}, error))
+        return fail();
+    Project layered = reopened;
+    layered.vertical = false;
+    layered.clips[1].track = Track::UpperVideo;
+    layered.clips[1].start = 0;
+    Engine noTitle(layered, true);
+    const auto upperFrame = noTitle.seek(12);
+    layered.clips.append({newId(), -1, Track::Titles, 4, 0, 20, 100, "Cutkind"});
+    Engine titlePreview(layered, true);
+    const auto titledFrame = titlePreview.seek(12);
+    if (upperFrame.isNull() || titledFrame.isNull()
+        || upperFrame.pixelColor(upperFrame.width() / 2, upperFrame.height() / 2)
+            != titledFrame.pixelColor(titledFrame.width() / 2, titledFrame.height() / 2)
+        || upperFrame == titledFrame || titlePreview.seek(26) != noTitle.seek(26)) {
+        error = "The title did not overlay the upper video for its selected duration.";
+        return fail();
+    }
+    Engine landscape(layered, false);
+    if (!landscape.exportMp4(folder.filePath("landscape.mp4"), cancel, [](int) {}, error))
+        return fail();
+    if (!titledFrame.save(folder.filePath("overlay.png")))
+        return fail();
+    if (!proveEffects(folder, reopened.assets[2], error))
+        return fail();
+    return 0;
+}
