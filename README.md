@@ -55,7 +55,9 @@ choose your model in the Captions panel.
 
 ## Edit a project
 
-1. Choose **Import**, then click **+** in the media bin to append an asset.
+1. Drop video, audio, or image files anywhere in the editor or choose **Import**
+   to add them to Media. Drag an asset from Media onto a timeline track to place
+   it at a specific time, or click **+** to append it.
 2. Drag a clip body to move it. Drag an edge to trim. For exact cuts, set
    timeline start, source in, and duration in the Inspector and choose
    **Apply**. The timeline uses 30 frames per second.

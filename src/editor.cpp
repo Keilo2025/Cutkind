@@ -264,27 +264,60 @@ void Editor::appendAsset(int index)
 {
     if (index < 0 || index >= project_.assets.size())
         return;
-    const auto asset = project_.assets.at(index);
-    if (!QFileInfo(asset.path).isReadable()) {
-        setStatus(QStringLiteral("Relink this media before adding it."));
-        return;
-    }
-    const auto track = asset.kind == Kind::Audio ? Track::Audio : Track::Video;
+    const auto track = project_.assets.at(index).kind == Kind::Audio ? Track::Audio : Track::Video;
     int start = 0;
     for (const auto &clip : project_.clips) {
         if (clip.track == track)
             start = std::max(start, clip.end());
     }
-    Project next = project_;
-    const Clip clip{newId(), index, track, start, 0, asset.kind == Kind::Image ? fps * 3 : asset.frames};
-    if (!next.canPlace(clip)) {
-        setStatus(QStringLiteral("This clip would exceed the timeline limit."));
-        return;
+    insertAssetClip(*assetClip(index, start, int(track)),
+                    QStringLiteral("This clip would exceed the timeline limit."));
+}
+
+std::optional<Clip> Editor::assetClip(int index, int frame, int track) const
+{
+    if (index < 0 || index >= project_.assets.size() || track < int(Track::Audio) || track > int(Track::Titles))
+        return std::nullopt;
+    const auto &asset = project_.assets.at(index);
+    return Clip{{}, index, Track(track), std::clamp(frame, 0, maxFrames), 0,
+                asset.kind == Kind::Image ? fps * 3 : asset.frames};
+}
+
+QVariantMap Editor::assetPlacement(int index, int frame, int track, int snapFrames) const
+{
+    if (auto clip = assetClip(index, frame, track)) {
+        clip->start = snap(clip->start, *clip, std::clamp(snapFrames, 0, fps), true);
+        return {{"start", clip->start}, {"frames", clip->frames}, {"track", track},
+                {"valid", project_.canPlace(*clip)}};
     }
+    return {};
+}
+
+bool Editor::placeAsset(int index, int frame, int track)
+{
+    const auto clip = assetClip(index, frame, track);
+    return clip && insertAssetClip(*clip, QStringLiteral(
+        "This clip overlaps another clip, exceeds its media, or cannot use that track."));
+}
+
+bool Editor::insertAssetClip(Clip clip, const QString &placementError)
+{
+    if (!QFileInfo(project_.assets.at(clip.asset).path).isReadable()) {
+        setStatus(QStringLiteral("Relink this media before adding it."));
+        return false;
+    }
+    if (!project_.canPlace(clip)) {
+        setStatus(placementError);
+        return false;
+    }
+
+    Project next = project_;
+    clip.id = newId();
     next.clips.append(clip);
     selectionId_ = clip.id;
-    position_ = start;
+    position_ = clip.start;
     commit(std::move(next));
+    return true;
 }
 
 void Editor::addTitle()

@@ -2,8 +2,10 @@
 #include "editor.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QDragEnterEvent>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QMimeData>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -81,6 +83,140 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
     const auto url = [&](const QString &name) { return QUrl::fromLocalFile(dir.filePath(name)); };
     try {
         check(window && QTest::qWaitForWindowExposed(window), "The editor window did not open.");
+        if (mode == "media-drag") {
+            editor.importMedia({url("clip-a.mp4"), url("bed.wav"), url("still.png")});
+            check(editor.media().size() == 3, "Timeline drag fixtures did not import.");
+            QTest::qWait(70);
+            const auto source = [&](int index) {
+                auto area = item(window, "assetDrag" + QString::number(index));
+                return area->mapToScene({area->width() / 2, area->height() / 2}).toPoint();
+            };
+            const auto scroller = item(window, "timelineScroller");
+            const auto at = [&](int frame, int track) {
+                const auto x = frame * 3.4 - scroller->property("contentX").toReal();
+                const int captionRows = editor.captions().isEmpty() ? 0 : 1;
+                const auto y = 27.0 + (3 - track + captionRows) * 43 + 18;
+                return scroller->mapToScene({x, y}).toPoint();
+            };
+            const auto beginDrag = [&](int index, QPoint destination) {
+                const auto origin = source(index);
+                QTest::mousePress(window, Qt::LeftButton, {}, origin);
+                QTest::mouseMove(window, origin + QPoint(23, 0), 25);
+                QTest::mouseMove(window, destination, 25);
+                QTest::qWait(60);
+            };
+            const auto finishDrag = [&](QPoint destination) {
+                QTest::mouseRelease(window, Qt::LeftButton, {}, destination);
+                QTest::qWait(70);
+            };
+            const auto clipMatches = [&](int track, int frame, const QString &kind) {
+                const auto selected = editor.selection();
+                return selected.value("track").toInt() == track && selected.value("start").toInt() == frame
+                    && selected.value("kind").toString() == kind;
+            };
+
+            beginDrag(0, at(24, 2));
+            const auto ghost = item(window, "assetDropPreview");
+            check(ghost->isVisible() && ghost->property("valid").toBool() && editor.clips().isEmpty(),
+                  "Dragging video did not preview a valid insertion without editing the project.");
+            check(window->grabWindow().save(dir.filePath("media-drag-preview.png")), "Missing media drag screenshot.");
+            finishDrag(at(24, 2));
+            check(editor.clips().size() == 1 && clipMatches(2, 24, "Video")
+                      && editor.position() == 24 && editor.media().size() == 3 && !ghost->isVisible(),
+                  "Video did not drop on V2 at the indicated frame.");
+
+            beginDrag(1, at(23, 1));
+            check(ghost->isVisible() && !ghost->property("valid").toBool(),
+                  "The preview did not flag audio on a video track.");
+            finishDrag(at(23, 1));
+            check(editor.clips().size() == 1, "An incompatible drop added a clip.");
+
+            beginDrag(2, at(30, 2));
+            check(ghost->isVisible() && !ghost->property("valid").toBool(), "The preview did not flag an overlap.");
+            finishDrag(at(30, 2));
+            check(editor.clips().size() == 1, "A drop overlapped an existing clip on its track.");
+
+            beginDrag(2, at(23, 1));
+            check(ghost->isVisible() && ghost->property("valid").toBool(), "The still drop preview was missing.");
+            finishDrag(at(23, 1));
+            check(editor.clips().size() == 2 && clipMatches(1, 24, "Image")
+                      && editor.selection().value("frames").toInt() == 90,
+                  "The still did not snap to the video and keep its default duration.");
+            beginDrag(1, at(36, 0));
+            finishDrag(at(36, 0));
+            check(editor.clips().size() == 3 && clipMatches(0, 36, "Audio"), "The audio did not drop on A1.");
+
+            editor.undo();
+            check(editor.clips().size() == 2 && editor.media().size() == 3, "Undo did not remove only the dropped clip.");
+            editor.redo();
+            check(editor.clips().size() == 3, "Redo did not restore the dropped clip.");
+
+            beginDrag(2, at(260, 1));
+            finishDrag(at(260, 1));
+            check(clipMatches(1, 260, "Image"), "The still did not extend the timeline.");
+            check(!editor.addCaption().isEmpty(), "Could not add a caption row to the drag fixture.");
+            scroller->setProperty("contentX", 121);
+            QTest::qWait(80);
+            check(scroller->property("contentX").toReal() == 121, "Could not scroll the drag fixture.");
+            beginDrag(0, at(168, 2));
+            finishDrag(at(168, 2));
+            check(clipMatches(2, 168, "Video"), "The drop ignored scroll position or the caption row.");
+
+            editor.discardRecovery();
+            QTextStream(stdout) << "Media drag, snapping, overlap rejection, undo/redo, and scrolled placement passed." << Qt::endl;
+            return 0;
+        }
+        if (mode == "file-drop") {
+            const auto dropArea = item(window, "mediaDropArea");
+            const QPoint point(window->width() / 2, window->height() / 3);
+            // Use the event constructors available with Qt 6.5.
+            QT_WARNING_PUSH
+            QT_WARNING_DISABLE_DEPRECATED
+            QMimeData remote;
+            remote.setUrls({QUrl("https://example.invalid/video.mp4")});
+            QDragEnterEvent remoteEnter(point, Qt::CopyAction, &remote, Qt::LeftButton, {});
+            QCoreApplication::sendEvent(window, &remoteEnter);
+            check(!remoteEnter.isAccepted() && !dropArea->property("containsDrag").toBool(),
+                  "The media drop area accepted a remote URL.");
+            QDragLeaveEvent remoteLeave;
+            QCoreApplication::sendEvent(window, &remoteLeave);
+
+            const QString stillName = QStringLiteral("still photo.png");
+            check(QFile::copy(dir.filePath("still.png"), dir.filePath(stillName)), "Could not copy the still fixture.");
+            QMimeData media;
+            media.setUrls({url("clip-a.mp4"), url("bed.wav"), url(stillName), url("clip-a.mp4"),
+                           QUrl("https://example.invalid/video.mp4")});
+            const auto actions = Qt::CopyAction | Qt::MoveAction;
+            QDragEnterEvent firstEnter(point, actions, &media, Qt::LeftButton, Qt::ShiftModifier);
+            QCoreApplication::sendEvent(window, &firstEnter);
+            check(firstEnter.isAccepted() && dropArea->property("containsDrag").toBool(),
+                  "A file drag over the preview did not activate the media drop area.");
+            QDragLeaveEvent leave;
+            QCoreApplication::sendEvent(window, &leave);
+            check(!dropArea->property("containsDrag").toBool() && editor.media().isEmpty(),
+                  "Leaving the drop area did not clear the hover state.");
+
+            QDragEnterEvent enter(point, actions, &media, Qt::LeftButton, Qt::ShiftModifier);
+            QCoreApplication::sendEvent(window, &enter);
+            QDragMoveEvent move(point, actions, &media, Qt::LeftButton, Qt::ShiftModifier);
+            QCoreApplication::sendEvent(window, &move);
+            QDropEvent drop(point, actions, &media, Qt::LeftButton, Qt::ShiftModifier);
+            QT_WARNING_POP
+            QCoreApplication::sendEvent(window, &drop);
+            check(drop.isAccepted() && drop.dropAction() == Qt::CopyAction, "File drop did not request a copy.");
+            const auto assets = editor.media();
+            check(assets.size() == 3 && assets[0].toMap().value("kind") == "Video"
+                      && assets[1].toMap().value("kind") == "Audio"
+                      && assets[2].toMap().value("name") == stillName && assets[2].toMap().value("kind") == "Image"
+                      && editor.status().isEmpty() && editor.clips().isEmpty(),
+                  "File drop did not import exactly the local media into the bin.");
+            check(!dropArea->property("containsDrag").toBool(), "The drop target stayed highlighted after the drop.");
+            editor.undo();
+            check(editor.media().isEmpty(), "The file drop was not a single undoable import.");
+            editor.discardRecovery();
+            QTextStream(stdout) << "Desktop file drop, copy action, and import undo passed." << Qt::endl;
+            return 0;
+        }
         if (mode == "file-menu" || mode == "recent-project") {
             auto fileMenu = named(window, "fileMenu");
             check(fileMenu->property("title").toString() == "&File", "Missing the File menu.");

@@ -8,6 +8,7 @@
 #include <QStringList>
 #include <QUrl>
 #include <QVariantList>
+#include <optional>
 #include <thread>
 
 namespace Mlt { class Consumer; class Event; }
@@ -77,6 +78,8 @@ public:
 
     Q_INVOKABLE void importMedia(const QList<QUrl> &urls);
     Q_INVOKABLE void appendAsset(int index);
+    Q_INVOKABLE QVariantMap assetPlacement(int index, int frame, int track, int snapFrames) const;
+    Q_INVOKABLE bool placeAsset(int index, int frame, int track);
     Q_INVOKABLE void addTitle();
     Q_INVOKABLE void select(const QString &id);
     Q_INVOKABLE void seek(int frame);
@@ -132,6 +135,8 @@ signals:
     void recentProjectsChanged();
 
 private:
+    std::optional<Clip> assetClip(int index, int frame, int track) const;
+    bool insertAssetClip(Clip clip, const QString &placementError);
     void commit(Project project);
     bool replaceClip(const Clip &clip);
     bool replaceCaptions(QVector<Caption> captions, bool show);

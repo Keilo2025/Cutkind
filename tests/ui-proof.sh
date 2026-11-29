@@ -30,6 +30,9 @@ ffmpeg -v error -y -f lavfi \
     "$out/bed.wav"
 ffmpeg -v error -y -i "$out/clip-a.mp4" -frames:v 1 -update 1 "$out/still.png"
 
+"$app" --ui-test "$out" file-drop 2>&1 | tee "$out/file-drop.log"
+"$app" --ui-test "$out" media-drag 2>&1 | tee "$out/media-drag.log"
+
 "$app" --ui-test "$out" edit >"$out/edit.log" 2>&1 &
 pid=$!
 trap 'kill -KILL "$pid" 2>/dev/null || true' EXIT

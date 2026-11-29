@@ -491,7 +491,7 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         visible: !editor.media.length
-                        text: "Import video, audio, or images to start."
+                        text: qsTr("Drop video, audio, or images here, or choose Import.")
                         color: window.muted
                         wrapMode: Text.WordWrap
                         font.pixelSize: 13
@@ -506,6 +506,7 @@ ApplicationWindow {
                         model: editor.media
                         ScrollBar.vertical: ScrollBar { }
                         delegate: Rectangle {
+                            id: mediaCard
                             required property int index
                             required property var modelData
                             width: mediaList.width
@@ -554,6 +555,7 @@ ApplicationWindow {
                                     }
                                 }
                                 CutButton {
+                                    id: mediaAction
                                     objectName: "assetAction" + index
                                     text: modelData.missing ? "Link" : "+"
                                     Accessible.name: (modelData.missing ? "Relink " : "Append ") + modelData.name
@@ -567,16 +569,62 @@ ApplicationWindow {
                                     }
                                 }
                             }
+                            Item {
+                                id: mediaDragPoint
+                                readonly property int assetIndex: mediaCard.index
+                                readonly property string assetName: mediaCard.modelData.name
+                                Drag.keys: ["cutkind-media-asset"]
+                                Drag.supportedActions: Qt.CopyAction
+                                Drag.proposedAction: Qt.CopyAction
+                            }
+                            MouseArea {
+                                id: assetDrag
+                                objectName: "assetDrag" + mediaCard.index
+                                anchors.left: parent.left
+                                anchors.top: parent.top
+                                anchors.bottom: parent.bottom
+                                width: mediaCard.width - mediaAction.width - 8
+                                enabled: window.fileCommandsAvailable && !mediaCard.modelData.missing
+                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                preventStealing: true
+                                drag.target: mediaDragPoint
+                                drag.smoothed: false
+                                drag.onActiveChanged: {
+                                    if (drag.active)
+                                        mediaDragPoint.Drag.active = true
+                                }
+                                onPressed: mouse => {
+                                    mediaDragPoint.x = mouse.x
+                                    mediaDragPoint.y = mouse.y
+                                }
+                                onReleased: mouse => {
+                                    if (!mediaDragPoint.Drag.active)
+                                        return
+                                    mediaDragPoint.x = mouse.x
+                                    mediaDragPoint.y = mouse.y
+                                    mediaDragPoint.Drag.drop()
+                                }
+                                onCanceled: mediaDragPoint.Drag.cancel()
+                            }
                         }
                     }
                     Label {
                         visible: editor.media.length > 0
                         Layout.fillWidth: true
-                        text: "Use + to append media to the timeline."
+                        text: qsTr("Drag media to the timeline or use + to append.")
                         color: window.muted
                         wrapMode: Text.WordWrap
                         font.pixelSize: 11
                     }
+                }
+                Rectangle {
+                    anchors.fill: parent
+                    anchors.margins: 2
+                    radius: 4
+                    color: "transparent"
+                    border.color: window.rose
+                    border.width: 2
+                    visible: mediaDropArea.enabled && mediaDropArea.containsDrag
                 }
             }
 
@@ -834,6 +882,35 @@ ApplicationWindow {
                 Label { visible: editor.exporting; text: editor.progress + "%"; color: window.ink; font.pixelSize: 11 }
                 CutButton { objectName: "cancelExport"; visible: editor.exporting; text: "Cancel export"; implicitHeight: 25; onClicked: editor.cancelExport() }
             }
+        }
+    }
+
+    DropArea {
+        id: mediaDropArea
+        objectName: "mediaDropArea"
+        anchors.fill: parent
+        keys: ["text/uri-list"]
+        enabled: window.fileCommandsAvailable
+
+        function localFiles(event) {
+            return event.hasUrls ? event.urls.filter(url => url.toString().startsWith("file:")) : []
+        }
+
+        onEntered: drag => {
+            if ((drag.supportedActions & Qt.CopyAction) && localFiles(drag).length > 0)
+                drag.accept(Qt.CopyAction)
+            else
+                drag.accepted = false
+        }
+        onPositionChanged: drag => drag.accept(Qt.CopyAction)
+        onDropped: drop => {
+            const urls = localFiles(drop)
+            if (!enabled || !(drop.supportedActions & Qt.CopyAction) || !urls.length) {
+                drop.accepted = false
+                return
+            }
+            drop.accept(Qt.CopyAction)
+            editor.importMedia(urls)
         }
     }
 

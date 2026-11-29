@@ -330,6 +330,70 @@ Rectangle {
                             TapHandler { onTapped: timeline.captionSelected(cue.modelData.id) }
                         }
                     }
+                    DropArea {
+                        id: assetDropArea
+                        anchors.fill: parent
+                        z: 5
+                        keys: ["cutkind-media-asset"]
+                        property var placement: ({})
+                        property int assetIndex: -1
+                        property string assetName: ""
+
+                        function updatePlacement(event) {
+                            const source = event.source
+                            assetIndex = source?.assetIndex ?? -1
+                            assetName = source?.assetName ?? ""
+                            const row = Math.floor((event.y - timeline.rulerHeight) / timeline.rowHeight)
+                            const track = 3 + timeline.captionRows - row
+                            placement = editor.assetPlacement(assetIndex, Math.round(event.x / timeline.pixels),
+                                                              track, timeline.snapFrames)
+                        }
+
+                        onEntered: event => updatePlacement(event)
+                        onPositionChanged: event => updatePlacement(event)
+                        onExited: placement = ({})
+                        onDropped: event => {
+                            updatePlacement(event)
+                            if (!placement.valid) {
+                                event.accepted = false
+                                return
+                            }
+                            const index = assetIndex
+                            const start = placement.start
+                            const track = placement.track
+                            event.accept(Qt.CopyAction)
+                            // Insertion rebuilds the media delegates. Finish the drag before doing it.
+                            Qt.callLater(() => {
+                                if (editor.placeAsset(index, start, track))
+                                    timeline.clipSelected()
+                            })
+                        }
+
+                        Rectangle {
+                            objectName: "assetDropPreview"
+                            readonly property bool valid: !!assetDropArea.placement.valid
+                            visible: assetDropArea.containsDrag && !!assetDropArea.placement.frames
+                            x: (assetDropArea.placement.start ?? 0) * timeline.pixels
+                            y: timeline.rulerHeight + (3 - (assetDropArea.placement.track ?? 0) + timeline.captionRows)
+                                * timeline.rowHeight + 4
+                            width: Math.max(6, (assetDropArea.placement.frames ?? 0) * timeline.pixels - 1)
+                            height: timeline.rowHeight - 8
+                            color: valid ? timeline.clipColor(assetDropArea.placement.track ?? 0) : "#63343b"
+                            border.color: valid ? "#f0b4ca" : "#ff9d9d"
+                            radius: 4
+                            opacity: 0.9
+                            clip: true
+                            Label {
+                                anchors.fill: parent
+                                anchors.margins: 6
+                                verticalAlignment: Text.AlignVCenter
+                                text: assetDropArea.assetName
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.pixelSize: 11
+                            }
+                        }
+                    }
                     Rectangle {
                         visible: editor.duration > 0
                         x: editor.position * timeline.pixels
