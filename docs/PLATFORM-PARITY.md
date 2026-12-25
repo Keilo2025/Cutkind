@@ -7,8 +7,9 @@ The [Android editor](../android/README.md) is a development build. A row is **Do
 | Feature | Mac | iPhone and iPad | Android | Status |
 | --- | --- | --- | --- | --- |
 | Local launch | Xcode defaults to the build Mac's major and minor OS version | iOS and iPadOS 18+ | Android 10+ | Open — physical device checks pending |
+| Offline user guide | Help → Cutkind Help | Welcome question mark or Cutkind → Cutkind Help | Welcome or Cutkind → Cutkind Help | Open — search and enlarged screenshots verified in Qt, on iPhone and iPad simulators and in Android phone and tablet emulator layouts. Physical mobile checks pending. |
 | Clip menu | Right-click to split, extract or show audio, and add transitions. Hover, arrow keys and press show dark text and icons on rose. | Long-press the filmstrip or an extracted clip to open the system menu | Long-press a clip to open the Material menu | Open — mobile transition choices and hardware checks |
-| Dropdown and submenu contrast | Light field text and arrows on dark. Dark text on rose for the active row. The current choice stays bold in dropdowns. | Native dark picker and menu selection | Material menus and selected chips | Open — Mac rendering, iPhone and iPad simulator picker checks, and Android phone and tablet emulator selection tests passed. Verify contrast on physical mobile devices. |
+| Dropdown and submenu contrast | Dark labels, arrows, shortcuts, icons and checkmarks on rose in app menus. Dropdowns keep the current choice bold. Built-in text editing menus keep light text on dark. | Native dark picker and menu selection | Material menus and selected chips | Open — Mac menu, submenu and picker checks passed. Verified clip and transition menus on iPhone and iPad simulators and Android phone and tablet emulators. Physical mobile devices still need verification. |
 | Extract audio | Automatic on placement, manual for combined clips and missing sound | Independent audio lanes from video | Independent audio tracks from video | Open — automatic placement differs and device checks pending |
 | Split, trim, delete | Yes | Yes | Yes, positioned edits | Open |
 | Undo and redo | Yes | Yes | Yes, 50 edits | Open |
@@ -47,12 +48,41 @@ The [Android editor](../android/README.md) is a development build. A row is **Do
 | SRT import and export | Yes | No | No | Open |
 | On-device transcription | Yes | No | No | Open |
 | MP4 export | Yes | Yes | Media3, H.264 and AAC | Open |
+| Share a finished video | Open the site and drag the saved file or use its file picker | Share the MP4 or save to Photos and open the app or site | Send the saved MP4 to an app, use the system chooser or open the site | Open — verify installed social apps, sign-in and attachment on physical devices |
 | MOV export | Yes | No | No | Open |
 | MKV and WebM export | Yes | No | No | Open |
 | Export resolution | 360p to 4K, custom | 1080p | 360p, 720p, 1080p or 4K after encoder check | Open |
 | Save to photo library | No | Yes | MediaStore or Files | Open |
 | Open the same project on every platform | No | No | No | Open |
 | Self-contained project file | No, references media | Yes | Yes, `.cutkindandroid` | Open |
+
+## Help coverage
+
+For each new feature or changed platform behavior, update its [Help instructions](HELP.md)
+and recapture affected screens in the same change. Run `python3 scripts/check-help.py`
+before release. The shared [Help fixture](../shared/fixtures/help.json) checks the entry
+topic, searching inside steps and the final export topic. Check that Help works offline,
+that screenshots enlarge and that returning to the editor preserves the current cut.
+
+## Export sharing checks
+
+[Export destinations](../shared/fixtures/export-sharing.json) lists TikTok, YouTube,
+Instagram, Facebook and X in display order. Run `export-proof` on Mac,
+`ExportSharingTests` and `EditorTests.testShareExport` on iPhone and iPad,
+and `ExportSharingTest` on Android. Test destinations without posting. Opening a
+site must never include a local path. The system share sheet should offer the
+finished MP4, with read access on Android. Keep the choice available when the
+user returns. Check cancellation and failed saves, including a previous success.
+Sharing does not re-encode the file or grant Cutkind access to a social account.
+
+Mac, iPhone and iPad simulator checks verified the five choices after export.
+Android tests used phone and tablet layouts on one emulator, checked both save
+locations and intercepted the outgoing intents. No accounts were used. On all
+five configurations the same clip produced 60 H.264 frames at 30 fps, displayed
+at 1080 × 1920, with AAC audio. At 1 second, a 16 × 16 red patch starting at
+(82, 376) decoded to RGB (250, 0, 0) on Mac and Android and (255, 23, 0) on
+the Apple simulators. The 23-level green difference exceeds the 20-level
+tolerance and is consistent with the existing clip volume comparison below.
 
 ## Clip volume checks
 

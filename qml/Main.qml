@@ -22,6 +22,10 @@ ApplicationWindow {
     palette.buttonText: "#f6eaf6"
     palette.text: "#f6eaf6"
     palette.windowText: "#f6eaf6"
+    // The built-in text editing menus inherit the window palette and keep
+    // light text even on hover and press. Give them dark selection fills.
+    palette.light: "#785478"
+    palette.midlight: "#6b486c"
     palette.highlight: "#9c638e"
     palette.highlightedText: "#fff5fb"
 
@@ -41,7 +45,7 @@ ApplicationWindow {
                                                  && !replaceCaptionsDialog.visible && !graphicsDialog.visible
                                                  && !timingDialog.visible && !timeline.rhythmOpen
                                                  && !exportOptions.visible && !clipEffects.grading
-                                                 && !shortcutOverlay.visible && !aboutDialog.visible && !library.visible && !mixerDialog.visible
+                                                 && !helpGuide.visible && !shortcutOverlay.visible && !aboutDialog.visible && !library.visible && !mixerDialog.visible
                                                  && !recoveryDialog.visible && !captionsPanel.choosingModel && !captionsPanel.formatting
                                                  && !importDialog.visible && !openDialog.visible && !saveDialog.visible
                                                  && !exportDialog.visible && !relinkDialog.visible
@@ -210,13 +214,14 @@ ApplicationWindow {
         captions: captionsPanel
         effects: clipEffects
         shortcuts: shortcutOverlay
+        guide: helpGuide
         about: aboutDialog
         reframing: canvas.reframing
         onUseMedia: index => window.useMedia(index)
-        fileMenu: Menu {
+        fileMenu: CutMenu {
             objectName: "fileMenu"
             title: "&File"
-            MenuItem {
+            CutMenuItem {
                 action: Action {
                     id: newProjectAction
                     objectName: "fileNew"
@@ -226,7 +231,7 @@ ApplicationWindow {
                     onTriggered: window.requestProjectChange("new")
                 }
             }
-            MenuItem {
+            CutMenuItem {
                 action: Action {
                     id: openProjectAction
                     objectName: "fileOpen"
@@ -236,13 +241,13 @@ ApplicationWindow {
                     onTriggered: window.selectFile(openDialog)
                 }
             }
-            Menu {
+            CutMenu {
                 id: recentMenu
                 title: "Open &Recent"
                 enabled: window.fileCommandsAvailable && editor.recentProjects.length > 0
                 Instantiator {
                     model: editor.recentProjects
-                    delegate: MenuItem {
+                    delegate: CutMenuItem {
                         id: recentProjectItem
                         required property var modelData
                         required property int index
@@ -256,9 +261,9 @@ ApplicationWindow {
                     onObjectRemoved: (index, item) => recentMenu.removeItem(item)
                 }
                 MenuSeparator {}
-                MenuItem { text: "Clear Menu"; onTriggered: editor.clearRecentProjects() }
+                CutMenuItem { text: "Clear Menu"; onTriggered: editor.clearRecentProjects() }
             }
-            MenuItem {
+            CutMenuItem {
                 action: Action {
                     objectName: "fileClose"
                     text: "&Close Project"
@@ -268,7 +273,7 @@ ApplicationWindow {
                 }
             }
             MenuSeparator {}
-            MenuItem {
+            CutMenuItem {
                 action: Action {
                     id: saveProjectAction
                     objectName: "fileSave"
@@ -278,7 +283,7 @@ ApplicationWindow {
                     onTriggered: window.save()
                 }
             }
-            MenuItem {
+            CutMenuItem {
                 action: Action {
                     objectName: "fileSaveAs"
                     text: "Save &As…"
@@ -288,9 +293,9 @@ ApplicationWindow {
                 }
             }
             MenuSeparator {}
-            Menu {
+            CutMenu {
                 title: "&Import"
-                MenuItem {
+                CutMenuItem {
                     action: Action {
                         id: importMediaAction
                         text: "&Media…"
@@ -299,7 +304,7 @@ ApplicationWindow {
                         onTriggered: window.selectFile(importDialog)
                     }
                 }
-                MenuItem {
+                CutMenuItem {
                     action: Action {
                         id: importCaptionsAction
                         objectName: "fileImportCaptions"
@@ -309,9 +314,9 @@ ApplicationWindow {
                     }
                 }
             }
-            Menu {
+            CutMenu {
                 title: "&Export"
-                MenuItem {
+                CutMenuItem {
                     action: Action {
                         id: exportVideoAction
                         objectName: "fileExportVideo"
@@ -322,7 +327,7 @@ ApplicationWindow {
                         onTriggered: exportOptions.open()
                     }
                 }
-                MenuItem {
+                CutMenuItem {
                     action: Action {
                         id: exportCaptionsAction
                         objectName: "fileExportCaptions"
@@ -339,6 +344,8 @@ ApplicationWindow {
         id: library
         selectedClip: window.selected
     }
+
+    HelpGuide { id: helpGuide }
 
     AboutDialog {
         id: aboutDialog
@@ -1296,6 +1303,8 @@ ApplicationWindow {
             onBrowseTransitions: frames => library.browse(true, frames)
         }
 
+        ExportShareBar { id: exportShare; Layout.fillWidth: true }
+
         Rectangle {
             visible: !window.previewExpanded || editor.exporting
             Layout.fillWidth: true
@@ -1341,7 +1350,7 @@ ApplicationWindow {
         objectName: "mediaDropArea"
         anchors.fill: parent
         keys: ["text/uri-list"]
-        enabled: window.fileCommandsAvailable
+        enabled: window.fileCommandsAvailable && !exportShare.dragging
 
         function localFiles(event) {
             return event.hasUrls ? event.urls.filter(url => url.toString().startsWith("file:")) : []

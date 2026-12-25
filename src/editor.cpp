@@ -2003,6 +2003,7 @@ void Editor::exportVideo(const QUrl &folder, const QString &name, const QString 
             if (error.isEmpty()) {
                 progress_ = 100;
                 reportSavedFile(file, true);
+                emit videoExported(QUrl::fromLocalFile(file), QFileInfo(file).fileName());
             } else {
                 setStatus(error);
             }

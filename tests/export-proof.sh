@@ -6,6 +6,7 @@ source "$(dirname "$0")/qt-test-env.sh" "$app"
 mkdir -p "$2"
 out="$(mktemp -d "$2/run.XXXXXX")"
 echo "Export evidence: $out"
+cp "$(dirname "$0")/../shared/fixtures/export-sharing.json" "$out"
 ffmpeg -v error -f lavfi -i 'testsrc2=s=640x360:r=30:d=1' \
     -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=1' \
     -c:v libx264 -pix_fmt yuv420p -c:a aac "$out/source.mp4"

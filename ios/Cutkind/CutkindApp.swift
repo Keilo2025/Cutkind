@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import AVFoundation
+import CoreTransferable
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
@@ -110,8 +111,12 @@ struct Studio: View {
         }
         .sheet(item: $editor.exported) { result in
             ExportSheet(url: result.url, vertical: editor.draft.vertical)
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
+        }
+        .onChange(of: editor.exported?.url) { previous, _ in
+            // A full-screen share extension can cover the sheet while it still needs the MP4.
+            if let previous { try? FileManager.default.removeItem(at: previous) }
         }
         .confirmationDialog(replacingWithProject ? "Open this project?" : "Start a new edit?",
                             isPresented: Binding(get: { confirmation != nil },
@@ -207,6 +212,7 @@ private struct Welcome: View {
     let newEdit: () -> Void
     @State private var day = Sample.poster(0)
     @State private var night = Sample.poster(1)
+    @State private var showingHelp = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -216,6 +222,8 @@ private struct Welcome: View {
                         Mark()
                         Text("Cutkind").font(.title2.bold())
                         Spacer()
+                        Button("Cutkind Help", systemImage: "questionmark.circle") { showingHelp = true }
+                            .labelStyle(.iconOnly).font(.title3).frame(minWidth: 44, minHeight: 44)
                         if editor.canUndo {
                             Button("Undo", systemImage: "arrow.uturn.backward") { editor.undo() }.frame(minHeight: 44)
                         }
@@ -273,6 +281,7 @@ private struct Welcome: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
+        .sheet(isPresented: $showingHelp) { HelpGuide() }
     }
 }
 
@@ -287,10 +296,36 @@ extension View {
     }
 }
 
+// Offer an MP4 file to video extensions, even when they don't accept a generic URL.
+// https://developer.apple.com/documentation/coretransferable/filerepresentation
+struct ExportedMovie: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .mpeg4Movie) { movie in
+            SentTransferredFile(movie.url)
+        }
+    }
+}
+
+enum ShareDestination: String, CaseIterable {
+    case tiktok = "TikTok", youtube = "YouTube", instagram = "Instagram", facebook = "Facebook", x = "X"
+
+    var url: URL {
+        switch self {
+        case .tiktok: URL(string: "https://www.tiktok.com/upload")!
+        case .youtube: URL(string: "https://www.youtube.com/upload")!
+        case .instagram: URL(string: "https://www.instagram.com/")!
+        case .facebook: URL(string: "https://www.facebook.com/")!
+        case .x: URL(string: "https://x.com/compose/post")!
+        }
+    }
+}
+
 private struct ExportSheet: View {
     let url: URL
     let vertical: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var error: String?
     @State private var saving = false
     @State private var saved = false
@@ -305,16 +340,51 @@ private struct ExportSheet: View {
                     Label(saved ? "Saved to Photos" : saving ? "Saving…" : "Save to Photos",
                           systemImage: saved ? "checkmark" : "square.and.arrow.down").primaryAction()
                 }.disabled(saving || saved)
-                ShareLink(item: url) { Label("Share or save to Files", systemImage: "square.and.arrow.up").secondaryAction() }
+                ShareLink(item: ExportedMovie(url: url),
+                          preview: SharePreview(url.lastPathComponent, image: Image(systemName: "film"))) {
+                    Label("Share or save to Files", systemImage: "square.and.arrow.up").secondaryAction()
+                }
+                .accessibilityIdentifier("shareMovie")
+                Divider()
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(saved ? "Open a service" : "Save to Photos and open").font(.headline)
+                    Text("Sign in if needed, then select the video from Photos and review your post.")
+                        .font(.subheadline).foregroundStyle(Ink.soft)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130))], spacing: 8) {
+                        ForEach(ShareDestination.allCases, id: \.self) { destination in
+                            Button {
+                                Task { await open(destination) }
+                            } label: {
+                                Label(destination.rawValue, systemImage: "arrow.up.right")
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .background(Ink.panel, in: Capsule())
+                            }
+                            .foregroundStyle(Ink.rose)
+                            .accessibilityIdentifier("shareTo" + destination.rawValue)
+                            .accessibilityHint(saved ? "Opens the service." : "Saves a copy to Photos and opens the service.")
+                        }
+                    }
+                    .disabled(saving)
+                }
                 if let error { Text(error).font(.callout).foregroundStyle(Ink.rose) }
                 Button("Done") { dismiss() }.frame(minHeight: 44).disabled(saving)
             }.padding(24).padding(.top, 10)
         }
         .interactiveDismissDisabled(saving)
-        .onDisappear { try? FileManager.default.removeItem(at: url) }
+    }
+
+    private func open(_ destination: ShareDestination) async {
+        guard !saving else { return }
+        if !saved { await save() }
+        guard saved else { return }
+        error = nil
+        openURL(destination.url) { accepted in
+            if !accepted { error = "Couldn’t open \(destination.rawValue). Your video is in Photos." }
+        }
     }
 
     private func save() async {
+        guard !saved, !saving else { return }
         saving = true
         defer { saving = false }
         let permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)

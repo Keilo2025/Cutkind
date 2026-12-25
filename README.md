@@ -4,6 +4,13 @@ Cutkind is a local-first editor for vertical and landscape video. The native [An
 Apple Silicon build opens media directly from disk and exports MP4, MOV, MKV and WebM
 without an account, internet connection or watermark.
 
+## Cutkind Help
+
+Choose **Help → Cutkind Help** to search the offline guide, follow a walkthrough
+or enlarge a screenshot. **Help → Keyboard Shortcuts** still opens the key list.
+On mobile, open Help from the start screen or the Cutkind menu in the editor.
+Follow the [Help release checklist](docs/HELP.md) when adding a feature.
+
 ## Build on Apple Silicon
 
 Run the commands below from the root of your clone or extracted source tree.
@@ -198,6 +205,8 @@ On macOS with Qt 6.8 or later, Cutkind uses the [system menu bar](https://doc.qt
 Choose **Cutkind → About Cutkind** on macOS or **Help → About Cutkind** in the
 in-window menu bar to see the version, contact support or explore other Tharatech apps.
 Choose **Help → Keyboard Shortcuts** to see shortcuts for your keyboard.
+In Cutkind’s in-window menus, moving the pointer or using the arrow keys highlights
+the current row in rose. Its label, shortcut, checkmark and submenu arrow turn dark together.
 
 | Menu | Workflow |
 | --- | --- |
@@ -250,6 +259,13 @@ The file name defaults to the project name. Cutkind adds the selected format's
 extension and saves the video inside the folder you choose. If the file exists,
 Cutkind asks before replacing it. Use **Cancel export** in the status bar to
 stop a render. The existing file stays intact until the export succeeds.
+
+After a successful video export, the sharing bar offers **TikTok**, **YouTube**,
+**Instagram**, **Facebook** and **X**. Choose a site and sign in there if asked.
+Start a post or upload, then drag the filename from the bar into the browser
+or select the saved file. **Show in Finder** reveals it. **Done** dismisses the
+bar and leaves the file in place. If a site rejects the format, try MP4.
+Opening a site sends no video or local path. You review and publish on the site.
 
 ## Effects and transitions
 

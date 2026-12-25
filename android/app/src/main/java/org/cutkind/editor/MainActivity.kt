@@ -13,6 +13,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,7 +62,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-enum class PanelType { MIXER, COLOR, GRAPHICS, SPEED, MARKERS, TITLES, LAYERS, CAPTIONS, ADD, NEW, OPEN, EXPORT, TRIM, MOVE, FRAME, AUDIO }
+enum class PanelType { MIXER, COLOR, GRAPHICS, SPEED, MARKERS, TITLES, LAYERS, CAPTIONS, ADD, NEW, OPEN, EXPORT, TRIM, MOVE, FRAME, AUDIO, HELP }
 
 @Composable
 fun Action(label: String, icon: ImageVector, primary: Boolean = false, onClick: () -> Unit) {
@@ -104,10 +105,10 @@ internal fun Cutkind(editor: Editor) {
         sheet = type
     }
     val host = remember { SnackbarHostState() }
-    LaunchedEffect(export.message) {
-        if (export.message.isNotEmpty()) {
+    LaunchedEffect(export) {
+        if (export.savedMovie == null && export.message.isNotEmpty()) {
             editor.message = export.message
-            ExportService.status.value = ExportState()
+            ExportService.status.compareAndSet(export, ExportState())
         }
     }
     LaunchedEffect(editor.message) {
@@ -126,8 +127,10 @@ internal fun Cutkind(editor: Editor) {
                 Text("Your draft is unchanged. Reopen Cutkind to retry.", color = Soft)
                 Spacer(Modifier.height(24.dp))
                 Action("Start a new edit", Icons.Rounded.Add) { present(PanelType.NEW) }
+                TextButton({ present(PanelType.HELP) }) { Text("Cutkind Help") }
             }
             empty -> Welcome(choosePhotos, browse, openProject, { editor.importTrack = null; editor.add() },
+                { present(PanelType.HELP) },
                 if (editor.canUndo) ({ editor.history(false) }) else null,
                 if (editor.canRedo) ({ editor.history(true) }) else null)
             else -> Workspace(editor,
@@ -138,6 +141,7 @@ internal fun Cutkind(editor: Editor) {
         sheet?.let { active ->
             val close = { sheet = null }
             when (active) {
+                PanelType.HELP -> HelpGuide(close)
                 PanelType.SPEED -> editor.clip?.let { SpeedPanel(editor, it, close) }
                 PanelType.MARKERS -> MarkerPanel(editor, close)
                 PanelType.TITLES -> TitlePanel(editor, close)
@@ -179,6 +183,11 @@ internal fun Cutkind(editor: Editor) {
             }
         }
         SnackbarHost(host, Modifier.align(Alignment.BottomCenter))
+        export.savedMovie?.let { movieUri ->
+            ExportShareSheet(movieUri, export.message) {
+                ExportService.status.compareAndSet(export, ExportState())
+            }
+        }
         if (export.running) {
             val context = androidx.compose.ui.platform.LocalContext.current
             AlertDialog(onDismissRequest = {}, title = { Text("Exporting MP4") },
@@ -217,7 +226,7 @@ fun Brand() {
 
 @Composable
 private fun Welcome(photos: () -> Unit, files: () -> Unit, open: () -> Unit, sample: () -> Unit,
-                    undo: (() -> Unit)?, redo: (() -> Unit)?) {
+                    help: () -> Unit, undo: (() -> Unit)?, redo: (() -> Unit)?) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val tall = maxHeight >= 600.dp
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = maxHeight)
@@ -241,6 +250,11 @@ private fun Welcome(photos: () -> Unit, files: () -> Unit, open: () -> Unit, sam
                 Icon(Icons.Rounded.PlayCircle, null)
                 Spacer(Modifier.width(8.dp))
                 Text("Try a sample edit")
+            }
+            TextButton(onClick = help) {
+                Icon(Icons.AutoMirrored.Rounded.HelpOutline, null)
+                Spacer(Modifier.width(8.dp))
+                Text("Cutkind Help")
             }
             Row {
                 undo?.let { TextButton(it) { Text("Undo") } }

@@ -1,0 +1,7 @@
+[
+  { "name": "TikTok", "url": "https://www.tiktok.com/upload" },
+  { "name": "YouTube", "url": "https://www.youtube.com/upload" },
+  { "name": "Instagram", "url": "https://www.instagram.com/" },
+  { "name": "Facebook", "url": "https://www.facebook.com/" },
+  { "name": "X", "url": "https://x.com/compose/post" }
+]

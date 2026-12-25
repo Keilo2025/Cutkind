@@ -25,7 +25,8 @@ import java.io.File
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 
-data class ExportState(val running: Boolean = false, val progress: Int = -1, val message: String = "")
+data class ExportState(val running: Boolean = false, val progress: Int = -1, val message: String = "",
+                       val savedMovie: Uri? = null)
 
 @OptIn(UnstableApi::class)
 class ExportService : Service() {
@@ -100,8 +101,8 @@ class ExportService : Service() {
                     job?.cancel()
                     job = scope.launch {
                         try {
-                            withContext(Dispatchers.IO) { publish(intent.data) }
-                            finishExport(if (intent.data == null) "Saved to Movies/Cutkind." else "Movie saved.")
+                            val saved = withContext(Dispatchers.IO) { publish(intent.data) }
+                            finishExport(if (intent.data == null) "Saved to Movies/Cutkind." else "Movie saved.", saved)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -145,7 +146,7 @@ class ExportService : Service() {
         return START_NOT_STICKY
     }
 
-    private suspend fun publish(target: Uri?) {
+    private suspend fun publish(target: Uri?): Uri {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "Cutkind-${System.currentTimeMillis()}.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
@@ -170,6 +171,7 @@ class ExportService : Service() {
                 values.put(MediaStore.Video.Media.IS_PENDING, 0)
                 check(contentResolver.update(uri, values, null, null) == 1)
             }
+            return uri
         } catch (e: Exception) {
             if (target == null) contentResolver.delete(uri, null, null)
             throw e
@@ -181,12 +183,12 @@ class ExportService : Service() {
         finishExport("Export failed. ${e.localizedMessage ?: "Try a lower resolution."}")
     }
 
-    private fun finishExport(message: String) {
+    private fun finishExport(message: String, savedMovie: Uri? = null) {
         job?.cancel()
         transformer?.cancel()
         transformer = null
         output.delete()
-        status.value = ExportState(message = message)
+        status.value = ExportState(message = message, savedMovie = savedMovie)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

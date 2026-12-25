@@ -14,7 +14,13 @@ targets:
   Cutkind:
     type: application
     platform: iOS
-    sources: [Cutkind]
+    sources:
+      - Cutkind
+      - path: ../shared/help/content/guide.json
+        buildPhase: resources
+      - path: ../shared/help/ios
+        type: folder
+        buildPhase: resources
     settings:
       base:
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -34,11 +40,15 @@ targets:
     platform: iOS
     sources:
       - Tests
+      - path: ../shared/fixtures/help.json
+        buildPhase: resources
       - path: ../shared/fixtures/mixer.json
         buildPhase: resources
       - path: ../shared/fixtures/clip-menu.json
         buildPhase: resources
       - path: ../shared/fixtures/volume-line.json
+        buildPhase: resources
+      - path: ../shared/fixtures/export-sharing.json
         buildPhase: resources
       - path: ../shared/fixtures/graphics.json
         buildPhase: resources

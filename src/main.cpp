@@ -2,6 +2,8 @@
 #include "editor.h"
 #include <QApplication>
 #include <QDir>
+#include <QFile>
+#include <QJsonDocument>
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QKeySequence>
@@ -171,6 +173,9 @@ int main(int argc, char **argv)
     qml.rootContext()->setContextProperty("cutkindApp", &app);
     qml.rootContext()->setContextProperty("editor", &editor);
     qml.rootContext()->setContextProperty("shortcutText", &shortcutText);
+    QFile guide(":/cutkind/help/guide.json");
+    qml.rootContext()->setContextProperty("helpTopics", guide.open(QIODevice::ReadOnly)
+        ? QJsonDocument::fromJson(guide.readAll()).toVariant() : QVariant(QVariantList{}));
     qml.load(QUrl(QStringLiteral("qrc:/cutkind/Main.qml")));
     if (qml.rootObjects().isEmpty())
         return 1;

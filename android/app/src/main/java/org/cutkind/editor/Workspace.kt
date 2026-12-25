@@ -57,6 +57,7 @@ fun Workspace(editor: Editor, onAdd: (Int?) -> Unit, onSave: () -> Unit, onPanel
                     DropdownMenuItem({ Text("Save Project") }, { menu = false; onSave() })
                     DropdownMenuItem({ Text("Open Project") }, { menu = false; onPanel(PanelType.OPEN) })
                     DropdownMenuItem({ Text("New edit") }, { menu = false; onPanel(PanelType.NEW) })
+                    DropdownMenuItem({ Text("Cutkind Help") }, { menu = false; onPanel(PanelType.HELP) })
                 }
             }
             Spacer(Modifier.weight(1f))

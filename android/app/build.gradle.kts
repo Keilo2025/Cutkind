@@ -16,6 +16,7 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
+    sourceSets["main"].assets.srcDirs("../../shared/help/content", "../../shared/help/android")
     sourceSets["androidTest"].assets.srcDir("../../shared/fixtures")
     sourceSets["test"].resources.srcDir("../../shared/fixtures")
     compileOptions {

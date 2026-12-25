@@ -229,6 +229,7 @@ signals:
     void timelineItemPasted(const QString &captionId);
     void playingChanged();
     void exportChanged();
+    void videoExported(const QUrl &file, const QString &fileName);
     void exportReplacementRequested(const QUrl &folder, const QString &fileName);
     void statusChanged();
     void captionJobChanged();

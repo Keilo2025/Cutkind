@@ -12,6 +12,7 @@ out="$(mktemp -d "$out/run.XXXXXX")"
 echo "UI evidence: $out"
 
 if [[ "$a" == "--transport-shortcuts" || "$a" == "--edit-shortcuts" || "$a" == "--menu-bar" ]]; then
+    cp "$(dirname "$0")/../shared/fixtures/help.json" "$out/"
     exec "$app" --ui-test "$out" "${a#--}"
 fi
 

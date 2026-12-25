@@ -29,6 +29,7 @@ target_include_directories(cutkind-engine PUBLIC src)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME help-coverage COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-help.py")
     add_executable(cutkind-graphics-proof tests/graphics.cpp)
     target_link_libraries(cutkind-graphics-proof PRIVATE cutkind-engine)
     add_test(NAME graphics-proof COMMAND cutkind-graphics-proof)
@@ -72,8 +73,14 @@ if(CUTKIND_BUILD_UI)
     target_link_libraries(Cutkind PRIVATE cutkind-engine Qt6::Quick Qt6::QuickControls2)
     qt_add_resources(Cutkind "editor-ui" PREFIX "/cutkind" BASE qml
         FILES qml/Main.qml qml/TimingDialog.qml qml/AdjustmentDialog.qml qml/MixerDialog.qml qml/GraphicsDialog.qml qml/SafeGuides.qml qml/EditorMenuBar.qml qml/CutButton.qml qml/Timeline.qml qml/CaptionPanel.qml qml/CaptionFormatDialog.qml qml/ClipEffects.qml
-              qml/EffectBrowser.qml qml/EffectStack.qml qml/ToolIcon.qml qml/ExportOptions.qml
-              qml/AboutDialog.qml qml/CutkindMark.qml qml/GradeDialog.qml qml/CutComboBox.qml)
+              qml/EffectBrowser.qml qml/EffectStack.qml qml/ToolIcon.qml qml/ExportOptions.qml qml/ExportShareBar.qml
+              qml/AboutDialog.qml qml/CutkindMark.qml qml/GradeDialog.qml qml/CutComboBox.qml
+              qml/CutMenu.qml qml/CutMenuItem.qml qml/HelpGuide.qml)
+    file(GLOB guide_images CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shared/help/mac/*.png")
+    qt_add_resources(Cutkind "help-text" PREFIX "/cutkind/help" BASE shared/help/content
+        FILES shared/help/content/guide.json)
+    qt_add_resources(Cutkind "help-images" PREFIX "/cutkind/help" BASE shared/help/mac
+        FILES ${guide_images})
     qt_add_resources(Cutkind "transition-samples" PREFIX "/cutkind" BASE assets
         FILES assets/transitions/lake.png assets/transitions/balloon.png)
     if(BUILD_TESTING)

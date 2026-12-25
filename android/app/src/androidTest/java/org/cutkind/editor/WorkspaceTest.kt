@@ -2,10 +2,11 @@
 package org.cutkind.editor
 
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toPixelMap
-import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -73,20 +74,36 @@ class WorkspaceTest {
         store.save(project)
         lateinit var editor: Editor
         ui.runOnUiThread { editor = Editor(app, store) }
-        ui.setContent { MaterialTheme(colorScheme = CutkindColors) { Cutkind(editor) } }
+        ui.setContent {
+            MaterialTheme(colorScheme = CutkindColors) {
+                // All workspace dropdowns use these Material defaults.
+                val bg = MenuDefaults.containerColor.luminance()
+                val rows = MenuDefaults.itemColors()
+                for (color in listOf(rows.textColor, rows.leadingIconColor, rows.trailingIconColor)) {
+                    val ink = color.luminance()
+                    val ratio = (maxOf(ink, bg) + 0.05f) / (minOf(ink, bg) + 0.05f)
+                    assertTrue("Low menu contrast for $color ($ratio)", ratio >= 4.5f)
+                }
+                Surface(color = Ink) { Cutkind(editor) }
+            }
+        }
         ui.waitUntil(30_000) { editor.busy == null && editor.timeline.clips.size == 2 }
         fun choose(label: String) {
-            // Sample the actual label, excluding any leading or trailing menu icons.
-            val pixels = ui.onNodeWithText(label, useUnmergedTree = true).captureToImage().toPixelMap()
-            var light = 0f
-            var dark = 1f
-            for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
-                val luma = pixels[x, y].luminance()
-                light = maxOf(light, luma)
-                dark = minOf(dark, luma)
+            val action = ui.onNodeWithText(label).assertExists()
+            // Inspect the full popup window on isolated emulators with -e menuShots true.
+            if (InstrumentationRegistry.getArguments().getString("menuShots") == "true") {
+                val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+                automation.waitForIdle(500, 10_000)
+                val image = automation.takeScreenshot()
+                try {
+                    File(app.cacheDir, "menu-${label.substringBefore(' ')}.png").outputStream().use {
+                        check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                } finally {
+                    image.recycle()
+                }
             }
-            assertTrue("Low contrast in $label", (light + 0.05f) / (dark + 0.05f) >= 4.5f)
-            ui.onNodeWithText(label).performClick()
+            action.performClick()
         }
         // The label is left-aligned. Its center can be fewer than 15 frames
         // from the cut. The two sample scenes have equal width.

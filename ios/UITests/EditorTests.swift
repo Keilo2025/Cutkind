@@ -302,4 +302,37 @@ final class EditorTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Your video is ready"].waitForExistence(timeout: 60))
         app.buttons["Done"].tap()
     }
+
+    func testShareExport() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sample"].waitForExistence(timeout: 30))
+        app.buttons["sample"].tap()
+        XCTAssertTrue(app.buttons["export"].waitForExistence(timeout: 360))
+        // Only the handoff needs checking here. Keep a short, real movie on slow simulators.
+        let selection = app.staticTexts["selection"]
+        let film = app.descendants(matching: .any)["Video timeline"].firstMatch
+        film.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.5)).tap()
+        app.buttons["Split"].tap()
+        for count in [3, 2] {
+            XCTAssertTrue(selection.wait(for: \.label, toEqual: "Clip 2 of \(count)", timeout: 15))
+            app.buttons["Delete"].tap()
+        }
+        XCTAssertTrue(selection.wait(for: \.label, toEqual: "Clip 1 of 1", timeout: 15))
+        XCTAssertFalse(app.buttons["shareMovie"].exists)
+        app.buttons["export"].tap()
+        XCTAssertTrue(app.staticTexts["Your video is ready"].waitForExistence(timeout: 120))
+        XCTAssertTrue(app.buttons["shareMovie"].exists)
+        XCTAssertTrue(app.buttons["Save to Photos"].exists)
+        for service in ["TikTok", "YouTube", "Instagram", "Facebook", "X"] {
+            XCTAssertTrue(app.buttons["shareTo" + service].exists)
+        }
+        let share = XCTAttachment(screenshot: app.screenshot())
+        share.lifetime = .keepAlways
+        add(share)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.staticTexts["Your video is ready"].waitForNonExistence(timeout: 5))
+    }
 }

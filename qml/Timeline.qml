@@ -242,35 +242,25 @@ Rectangle {
         }
     }
 
-    component TimelineMenuItem: MenuItem {
-        hoverEnabled: true
-        // Qt Basic uses light for hover/keyboard focus and midlight for a press.
-        palette.light: "#f0b4ca"
-        palette.midlight: "#d998ad"
-        palette.windowText: highlighted || down ? "#20122d" : "#f6eaf6"
-    }
-
-    component EditTool: TimelineMenuItem {
+    component EditTool: CutMenuItem {
         id: action
         required property string toolIcon
         // Arrow keys must skip actions hidden for the current clip.
         enabled: visible
         contentItem: RowLayout {
             spacing: 8
-            ToolIcon { name: action.toolIcon; ink: itemLabel.color; opacity: itemLabel.opacity }
+            ToolIcon { name: action.toolIcon; ink: action.ink }
             Label {
-                id: itemLabel
                 Layout.fillWidth: true
                 text: action.text
                 font: action.font
-                color: action.palette.windowText
-                opacity: action.enabled ? 1 : 0.52
+                color: action.ink
             }
         }
     }
 
     // Keep the menu outside the repeater. A commit replaces the clip delegates.
-    Menu {
+    CutMenu {
         id: clipMenu
         objectName: "clipMenu"
         property int cut
@@ -336,13 +326,13 @@ Rectangle {
         EditTool { text: qsTr("Delete clip"); toolIcon: "delete"; onTriggered: editor.remove() }
     }
 
-    Menu {
+    CutMenu {
         id: audioMenu
         property int frames
         width: 200
         Instantiator {
             model: editor.audioTransitions
-            delegate: TimelineMenuItem {
+            delegate: CutMenuItem {
                 required property var modelData
                 objectName: "contextJoin_" + modelData.id
                 text: modelData.name
@@ -378,7 +368,7 @@ Rectangle {
                     Accessible.name: qsTr("Timeline edit tools")
                     enabled: !!editor.selection.id
                     onClicked: editMenu.popup(0, height)
-                    Menu {
+                    CutMenu {
                         id: editMenu
                         EditTool { objectName: "duplicateClipTool"; text: qsTr("Duplicate clip"); toolIcon: "duplicate"; onTriggered: editor.duplicateClip() }
                         EditTool { objectName: "rippleDeleteTool"; text: qsTr("Ripple delete clip"); toolIcon: "ripple"; onTriggered: editor.rippleDelete() }
@@ -394,7 +384,7 @@ Rectangle {
                     toolIcon: "addTrack"
                     Accessible.name: qsTr("Add track")
                     onClicked: trackMenu.popup(0, height)
-                    Menu {
+                    CutMenu {
                         id: trackMenu
                         EditTool {
                             objectName: "addVideoTrack"

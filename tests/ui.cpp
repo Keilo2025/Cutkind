@@ -21,6 +21,8 @@
 #include <QNativeGestureEvent>
 #include <QPointingDevice>
 #include <QQmlApplicationEngine>
+#include <QQmlExpression>
+#include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTest>
@@ -150,6 +152,80 @@ void trigger(QQuickWindow *window, const char *name)
     QCoreApplication::processEvents();
 }
 
+void checkHighlightedMenuRow(QQuickWindow *window, QQuickItem *row)
+{
+    const auto image = window->grabWindow();
+    const auto scale = image.devicePixelRatio();
+    const auto bg = image.pixelColor((row->mapToScene({4, 4}) * scale).toPoint());
+    check(bg.red() > 190 && bg.green() < bg.red() - 30, "Missing highlighted menu background.");
+    // A readable label can hide a pale shortcut, arrow, icon or checkmark. Sample them separately.
+    auto *content = row->property("contentItem").value<QQuickItem *>();
+    check(content && !content->childItems().isEmpty(), "Missing menu label.");
+    auto parts = content->childItems();
+    parts << row->property("arrow").value<QQuickItem *>() << row->property("indicator").value<QQuickItem *>();
+    for (auto *part : parts) {
+        if (!part || !part->isVisible() || part->width() <= 0 || part->height() <= 0)
+            continue;
+        const auto bounds = part->mapRectToScene(part->boundingRect());
+        const auto pixels = QRectF(bounds.topLeft() * scale, bounds.size() * scale).toRect().intersected(image.rect());
+        int contrast = 0;
+        for (int y = pixels.top(); y <= pixels.bottom(); ++y)
+            for (int x = pixels.left(); x <= pixels.right(); ++x)
+                contrast = qMax(contrast, qGray(bg.rgb()) - qGray(image.pixel(x, y)));
+        if (contrast <= 100)
+            throw std::runtime_error("Low menu contrast in " + row->property("text").toString().toStdString()
+                                     + " " + part->objectName().toStdString());
+    }
+}
+
+void checkMenuContrast(QQuickWindow *window, const QDir &dir)
+{
+    // Cocoa owns the native menu bar. Exercise the Qt delegates on the offscreen platform.
+    const auto center = [](QQuickItem *item) { return item->mapToScene(item->boundingRect().center()).toPoint(); };
+    auto *bar = window->property("menuBar").value<QQuickItem *>();
+    auto *headings = bar ? bar->property("contentItem").value<QQuickItem *>() : nullptr;
+    check(headings, "Missing in-window menu bar.");
+    int menus = 0, submenus = 0;
+    for (auto *heading : headings->childItems()) {
+        auto *menu = heading->property("menu").value<QObject *>();
+        if (!menu)
+            continue;
+        QTest::mouseClick(window, Qt::LeftButton, {}, center(heading));
+        check(waitFor([&] { return menu->property("visible").toBool(); }, 1000), "Menu did not open.");
+        checkHighlightedMenuRow(window, heading);
+        ++menus;
+        auto *list = menu->property("contentItem").value<QQuickItem *>();
+        auto *rows = list->property("contentItem").value<QQuickItem *>();
+        bool sampled = false;
+        for (auto *row : rows->childItems()) {
+            auto *sub = row->property("subMenu").value<QObject *>();
+            if (!row->isEnabled() || !row->isVisible() || !row->property("highlighted").isValid() || (sampled && !sub))
+                continue;
+            QTest::mouseMove(window, center(row));
+            check(waitFor([&] { return row->property("highlighted").toBool(); }, 1000), "Menu hover failed.");
+            checkHighlightedMenuRow(window, row);
+            sampled = true;
+            if (!sub)
+                continue;
+            if (!sub->property("visible").toBool())
+                QTest::keyClick(window, Qt::Key_Right);
+            auto *subList = sub->property("contentItem").value<QQuickItem *>();
+            check(waitFor([&] { return subList->isVisible(); }, 1000), "Submenu did not open.");
+            if (sub->property("currentIndex").toInt() < 0)
+                QTest::keyClick(window, Qt::Key_Down);
+            check(waitFor([&] { return subList->property("currentItem").value<QQuickItem *>() != nullptr; }, 1000),
+                  "No active submenu command.");
+            checkHighlightedMenuRow(window, subList->property("currentItem").value<QQuickItem *>());
+            window->grabWindow().save(dir.filePath(sub->property("title").toString().remove('&') + ".png"));
+            ++submenus;
+            QTest::keyClick(window, Qt::Key_Escape);
+        }
+        check(sampled, "Menu had no enabled commands.");
+        QTest::keyClick(window, Qt::Key_Escape);
+    }
+    check(menus >= 9 && submenus >= 4, "Missing menu or submenu coverage.");
+}
+
 // Exercise the normal link handling without launching a browser or mail client.
 class AboutLinks : public QObject {
     Q_OBJECT
@@ -200,6 +276,72 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
     };
     try {
         check(window && QTest::qWaitForWindowExposed(window), "The editor window did not open.");
+        if (mode == "guide-screens") {
+            // The two clips are made from Cutkind's transition artwork by tests/help-screens.sh.
+            window->resize(1360, 920);
+            editor.setVertical(false);
+            editor.importMedia({url("Lake.mp4"), url("Balloon.mp4")});
+            editor.appendAsset(0);
+            editor.appendAsset(1);
+            check(editor.clips().size() == 4, "Missing sample clips for Help.");
+            const auto picture = editor.selection()["id"].toString();
+            const auto capture = [&](const QString &name, bool dismiss = false) {
+                QTest::qWait(300);
+                check(window->grabWindow().save(dir.filePath(name + ".png")), "Could not capture Help screenshot.");
+                if (dismiss) {
+                    QTest::keyClick(window, Qt::Key_Escape);
+                    QTest::qWait(100);
+                }
+            };
+            editor.seek(115);
+            capture("editor");
+            editor.split();
+            capture("trim");
+            editor.undo();
+            editor.select(picture);
+            editor.seek(115);
+            editor.setClipZoom(130);
+            capture("frame");
+            editor.undo();
+            editor.select(picture);
+            click(window, "openTiming");
+            click(window, "timingStart");
+            click(window, "setSpeedKey");
+            click(window, "timingEnd");
+            item(window, "speedPercent")->setProperty("value", 200);
+            click(window, "setSpeedKey");
+            capture("rhythm");
+            click(window, "closeTiming");
+            editor.resetTiming();
+            editor.seek(100);
+            click(window, "effectsTab");
+            click(window, "browseTransitions");
+            capture("transition");
+            click(window, "closeLibrary");
+            auto *viewport = item(window, "effectsScroll")->property("contentItem").value<QQuickItem *>();
+            check(viewport, "Missing effects viewport.");
+            viewport->setProperty("contentY", item(window, "colorGrade")->mapToItem(viewport, {0, 0}).y() - 120);
+            QTest::qWait(100);
+            click(window, "colorGrade");
+            capture("color", true);
+            trigger(window, "windowInspector");
+            editor.seek(0);
+            click(window, "graphicsButton");
+            item(window, "graphicText")->setProperty("text", "Maya Chen");
+            capture("graphics", true);
+            editor.editCaption(editor.addCaption(), 0, 75, "A morning by the lake.");
+            click(window, "captionsPanel");
+            capture("captions");
+            trigger(window, "windowInspector");
+            editor.select(editor.clips().last().toMap()["id"].toString());
+            QTest::qWait(100);
+            capture("tracks");
+            click(window, "openMixer");
+            capture("mixer", true);
+            click(window, "exportVideo");
+            capture("export");
+            return 0;
+        }
         if (mode == "graphics") {
             editor.addTitle();
             click(window, "graphicsButton");
@@ -679,6 +821,9 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             return 0;
         }
         if (mode == "export-options") {
+            AboutLinks links;
+            const auto share = item(window, "exportShareBar");
+            check(!share->isVisible(), "Offered to share without an export.");
             editor.importMedia({url("source.mp4")});
             editor.appendAsset(0);
             check(editor.duration() == 30 && editor.saveProject(url("sample.cutkind")),
@@ -739,6 +884,25 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                       && QFileInfo(target).size() > 0 && !QFile::exists(dir.filePath(nested + ".mp4")),
                   "Video was not saved inside the chosen folder.");
             checkSavedFile(window, editor, target);
+            check(share->isVisible() && share->property("file").toUrl() == QUrl::fromLocalFile(target)
+                      && share->property("fileName") == "Edit #1.v2.mp4" && links.opened.isEmpty(),
+                  "Share offer did not wait for the exact published movie.");
+            QFile fixture(dir.filePath("export-sharing.json"));
+            check(fixture.open(QIODevice::ReadOnly), "Missing export sharing fixture.");
+            const auto destinations = QJsonDocument::fromJson(fixture.readAll()).array();
+            check(destinations.size() == 5, "Incorrect share destination count.");
+            window->grabWindow().save(dir.filePath("export-sharing.png"));
+            for (const auto &entry : destinations) {
+                const auto name = entry.toObject()["name"].toString();
+                const auto button = "shareTo" + name;
+                check(item(window, button)->property("text") == name, "Missing share destination.");
+                click(window, button);
+                check(links.opened == QStringList{entry.toObject()["url"].toString()},
+                      "Unexpected share URL or local information in URL.");
+                links.opened.clear();
+            }
+            click(window, "dismissExportShare");
+            check(!share->isVisible() && QFileInfo(target).size() > 0, "Done did not keep the exported movie.");
             const auto modified = QFileInfo(target).lastModified();
             click(window, "exportVideo");
             chooseExportFolder("Edit #1.v2.mp4");
@@ -753,6 +917,7 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                       && QFileInfo(target).lastModified() > modified && editor.progress() == 100,
                   "Confirmed replacement did not finish.");
             checkSavedFile(window, editor, target);
+            check(share->isVisible(), "Confirmed replacement did not offer sharing.");
 
             // A new destination can appear between choosing the folder and finishing the render.
             editor.exportVideo(folder, "late");
@@ -763,6 +928,7 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.progress() < 100
                       && editor.statusFile().isEmpty() && late.open(QIODevice::ReadOnly) && late.readAll() == "keep",
                   "Export replaced a new file without confirmation or reported false success.");
+            check(!share->isVisible(), "A failed export offered a stale movie.");
 
             window->setProperty("dialogSelections", QVariantMap{{"exportDialog", folder}});
             const auto render = [&](QString name, QString format, int size, bool compact = false) {
@@ -866,6 +1032,38 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             for (const char *name : {"editUndo", "editCut", "clipSplit", "clipEffect", "playPause",
                                      "captionAdd", "viewPreview", "timelineFit"})
                 check(!named(window, name)->property("enabled").toBool(), "Empty project command was enabled.");
+            QFile helpFixture(dir.filePath("help.json"));
+            check(helpFixture.open(QIODevice::ReadOnly), "Missing shared Help expectations.");
+            const auto help = QJsonDocument::fromJson(helpFixture.readAll()).object();
+            trigger(window, "helpGuide");
+            auto *guide = named(window, "helpDialog");
+            auto *query = item(window, "helpSearch");
+            check(guide->property("visible").toBool() && !window->property("fileCommandsAvailable").toBool()
+                  && guide->property("topicId").toString() == help["first"].toString(), "Help failed to open.");
+            const auto topics = qml.rootContext()->contextProperty("helpTopics").toList();
+            check(!topics.isEmpty() && topics.last().toMap()["id"] == help["last"].toString(), "Missing Help topics.");
+            for (const auto &entry : topics) {
+                const auto topic = entry.toMap();
+                query->setProperty("text", topic["title"]);
+                check(guide->property("topicId") == topic["id"]
+                      && item(window, "helpScreenshot")->property("status").toInt() == 1, "Missing Help screenshot.");
+            }
+            query->setProperty("text", "unmatched-query");
+            check(guide->property("topicId").toString().isEmpty(), "Unexpected Help result.");
+            query->setProperty("text", help["search"].toString().toUpper());
+            QTest::qWait(100);
+            check(guide->property("topicId").toString() == help["match"].toString(), "Help step search failed.");
+            auto *article = item(window, "helpArticle");
+            article->setProperty("contentY", article->property("contentHeight").toReal() - article->height());
+            QTest::qWait(100);
+            click(window, "helpEnlarge");
+            check(named(window, "helpViewer")->property("visible").toBool(), "Could not enlarge Help screenshot.");
+            QTest::keyClick(window, Qt::Key_Escape);
+            query->setProperty("text", "");
+            QTest::qWait(100);
+            window->grabWindow().save(dir.filePath("guide.png"));
+            click(window, "closeHelp");
+            check(window->property("fileCommandsAvailable").toBool() && !editor.dirty(), "Help changed the edit.");
             AboutLinks links;
             trigger(window, "aboutCutkind");
             const auto about = named(window, "aboutDialog");
@@ -1003,6 +1201,15 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                   "Menu Cut did not stay in the title field.");
             run("editPaste");
             check(title->property("text") == "Your title", "Menu Paste did not stay in text.");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+            // These built-in actions keep their light text even when selected.
+            QQmlExpression palette(qmlContext(title), title, "ContextMenu.menu.palette");
+            const auto editColors = palette.evaluate().value<QObject *>();
+            check(editColors && editColors->property("light").value<QColor>().lightness() < 125
+                      && editColors->property("midlight").value<QColor>().lightness() < 125
+                      && editColors->property("windowText").value<QColor>().lightness() > 220,
+                  "Text editing menu lost contrast.");
+#endif
             timeline->forceActiveFocus();
             run("windowEffects");
             check(window->property("effectsOpen").toBool(), "Effects inspector did not open.");
@@ -1021,6 +1228,10 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(editor.saveProject(url("menus.cutkind")) && editor.openProject(url("menus.cutkind"))
                       && editor.clips().size() == 4 && editor.captions().size() == 1 && editor.tracks().size() == 6,
                   "Menu edits did not survive save and reopen.");
+            if (QGuiApplication::platformName() == "offscreen") {
+                editor.select(editor.clips().last().toMap()["id"].toString());
+                checkMenuContrast(window, dir);
+            }
             return 0;
         }
         if (mode == "edit-shortcuts") {
@@ -1389,29 +1600,10 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             const auto duplicate = item(window, "contextDuplicate");
             const auto split = item(window, "contextSplit");
             const auto center = [](QQuickItem *row) { return row->mapToScene(row->boundingRect().center()).toPoint(); };
-            const auto checkHighlight = [&](QQuickItem *row) {
-                check(row->property("highlighted").toBool(), "Wrong highlighted clip action.");
-                const auto image = window->grabWindow();
-                const auto scale = image.devicePixelRatio();
-                const auto background = qGray(image.pixel((row->mapToScene({4, row->height() / 2}) * scale).toPoint()));
-                check(background > 125, "Highlighted action does not stand out from the dark menu.");
-                // Check the rendered icon and label separately, including any opacity applied by the style.
-                const auto content = row->property("contentItem").value<QQuickItem *>();
-                check(content && content->childItems().size() == 2, "Missing clip action icon or label.");
-                for (const auto child : content->childItems()) {
-                    const auto bounds = child->mapRectToScene(child->boundingRect());
-                    const auto pixels = QRectF(bounds.topLeft() * scale, bounds.size() * scale).toRect();
-                    int contrast = 0;
-                    for (int y = pixels.top(); y <= pixels.bottom(); ++y)
-                        for (int x = pixels.left(); x <= pixels.right(); ++x)
-                            contrast = qMax(contrast, qAbs(qGray(image.pixel(x, y)) - background));
-                    check(contrast > 100, "Highlighted clip action icon or label blends into the background.");
-                }
-            };
             const auto hover = [&](QQuickItem *row) {
                 QTest::mouseMove(window, center(row));
                 check(waitFor([&] { return row->property("highlighted").toBool(); }, 1000), "Menu hover missed the target.");
-                checkHighlight(row);
+                checkHighlightedMenuRow(window, row);
             };
             hover(duplicate);
             const auto menu = duplicate->parentItem()->parentItem();
@@ -1421,14 +1613,15 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(image.copy(QRectF(bounds.topLeft() * scale, bounds.size() * scale).toRect()).save(dir.filePath("clip-highlight.png")),
                   "Missing highlighted menu screenshot.");
             QTest::keyClick(window, Qt::Key_Up);
-            checkHighlight(split);
+            checkHighlightedMenuRow(window, split);
             QTest::mousePress(window, Qt::LeftButton, {}, center(split));
-            checkHighlight(split);
+            checkHighlightedMenuRow(window, split);
             QTest::mouseRelease(window, Qt::LeftButton, {}, center(split));
             QTest::qWait(70);
             openMenu(cut + 6, 0);
             hover(item(window, "contextTransition"));
             click(window, "contextTransition");
+            hover(item(window, "contextJoin_equalPower"));
             click(window, "contextJoin_equalPower");
             check(editor.selection()["mixStyle"] == "equalPower", "Audio menu did not apply the join.");
             // Combined projects predate automatic separation. Only sound settings
@@ -2444,6 +2637,7 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                 check(editor.exporting(), "Export finished before cancellation could be exercised.");
                 click(window, "cancelExport");
                 check(waitFor([&] { return !editor.exporting(); }, 30000), "Cancel did not finish.");
+                check(!item(window, "exportShareBar")->isVisible(), "Cancelled movie offered for sharing.");
                 check(editor.status().contains("canceled") && editor.statusFile().isEmpty(),
                       "Cancel result missing or reported a saved file.");
             } else {

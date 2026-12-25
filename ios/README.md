@@ -4,6 +4,12 @@ Open [Cutkind.xcodeproj](Cutkind.xcodeproj) in Xcode, choose the **Cutkind** sch
 
 To run on a connected iPhone or iPad, select your development team under **Cutkind → Signing & Capabilities**, choose the device as the destination and run the app. Use a unique development bundle identifier if the team has already registered the default one elsewhere.
 
+## Cutkind Help
+
+Tap the question mark on the start screen or **Cutkind → Cutkind Help** while editing.
+Search the steps, open a topic and tap **Enlarge screenshot**. Pinch to zoom.
+The guide works offline on iPhone and iPad. [Updating Help](../docs/HELP.md)
+
 ## Timeline clip menu
 
 Drag the line on a clip’s waveform or extracted audio lane up or down to change its volume. Drag sideways to scrub. Release to apply the displayed percentage in one undoable edit. The line and **Audio → Volume** cover 0% (silent) to 400%, with 100% at the original level. Lower the volume if louder passages distort. Settings above 100% use timeline version 4 or later. Levels above 200% require version 11. Existing drafts keep their saved levels.
@@ -31,7 +37,8 @@ Select a picture clip and tap **Color**. Drag the **Exposure (EV)** wheel for ex
 5. For a video with sound, tap **Audio**. Set the volume and fade times in seconds. The stepper moves one frame at a time. Pick **Echo**, **Slapback**, **Room** or **Tremolo** and adjust the amount. **Apply** saves these changes as one undoable edit. **Mute** silences clips that have an audio track and keeps their settings. The silent sample has no audio controls available.
 6. To blend two sounds, select the second clip and open **Audio → From previous clip**. Choose **Linear**, **Equal power**, **Smooth** or **Dip to silence**. The picture cuts to the next clip while the previous sound finishes. The sequence shortens by the overlap. Choose **None** to restore the cut. Trims shorten transitions as needed, and moving or deleting a clip clears transitions at the affected cuts.
 7. Move the playhead and tap **Captions** to add text or edit the caption at that frame. Set the start and end in frames. The end frame is excluded. Under **Other captions**, tap a text line to correct it without moving the playhead or changing its timing. **Cancel** discards the changes. **All captions** controls the whole project. Pick **Clean** or **Punch**, choose **System**, **Serif** or **Mono**, and adjust size (50% to 200%), text color, background on or off, background color and position. Combine the vertical and horizontal choices for nine placements. **Show on video** controls visibility in preview and export. Tap **Apply** to save one undoable edit.
-8. Choose **Export**, then **Save to Photos** or **Share or save to Files**. Save or share before dismissing the sheet. Cutkind removes its temporary export when the sheet closes.
+8. Choose **Export**, then **Save to Photos** or **Share or save to Files**. The share sheet offers the MP4 to installed apps that accept video. Save or share before dismissing the export sheet. Cutkind removes its temporary export when the sheet closes.
+9. To share through **TikTok**, **YouTube**, **Instagram**, **Facebook** or **X**, you can also tap its name. Cutkind asks for permission to add the video to Photos if needed, saves it once and opens the app or site. Sign in there if asked, select the video from Photos and confirm your post. If you decline Photos access, you can still use the share sheet.
 
 ## Rhythm and templates
 

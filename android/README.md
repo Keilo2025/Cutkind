@@ -12,6 +12,13 @@ adb devices
 
 The debug APK is in `app/build/outputs/apk/debug/`. Debug builds are for development. No release signing key is included.
 
+## Cutkind Help
+
+Tap **Cutkind Help** on the start screen or **Cutkind → Cutkind Help** in the editor.
+Search for a tool or action. Open a topic, tap **Enlarge screenshot** and drag to
+inspect the controls. Back returns to the steps. The guide works offline.
+[Updating Help](../docs/HELP.md)
+
 ## Color correction & grading
 
 Select a picture clip and tap **Color**. Drag the **Exposure (EV)** wheel for exposure (−3 to +3 stops) or move **White balance** horizontally for temperature and vertically for tint. Switch between **RGB histogram** and **Luma waveform** to inspect the selected frame. The scopes reflect the clip before transitions and text.
@@ -31,6 +38,7 @@ Open **Graphics** at the playhead to add a title or two-line lower third. Scrub 
 5. Switch between **9:16** and **16:9**. **Frame** sets Fit or Fill, zoom and canvas offsets. **Audio** sets volume, mute, fades and one of four effects. **Apply** saves the change.
 6. Move the playhead and tap **Captions** to add text or edit the caption at that frame. Set the start and end in frames. The end frame is excluded. Under **Other captions**, tap a text line to correct it without moving the playhead or changing its timing. **Cancel** discards the changes. **All captions** controls the whole project. Pick **Clean** or **Punch**, choose **System**, **Serif** or **Mono**, and adjust size (50% to 200%), text color, background on or off, background color and position. Combine the vertical and horizontal choices for nine placements. **Show on video** controls visibility in preview and export. Tap **Apply** to save one undoable edit.
 7. **Export** offers device-supported H.264 resolutions, with AAC when the edit has sound. Save to **Movies/Cutkind** in the media library or choose a file. A foreground service continues when switching apps. Cancel in the app or from the notification when available. Keep space free for the temporary render and the final copy. If the system ends the process, restart the export from the saved draft.
+8. Once the movie is saved, choose **TikTok**, **YouTube**, **Instagram**, **Facebook** or **X** to send the MP4 to that app. Sign in if asked and review the post there. If the app cannot receive video directly, open the site and select the saved file, or choose **Share with another app**. **Done** keeps the saved file. Cutkind never publishes automatically.
 
 ## Rhythm and templates
 

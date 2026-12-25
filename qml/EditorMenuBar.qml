@@ -11,10 +11,17 @@ MenuBar {
     required property CaptionPanel captions
     required property ClipEffects effects
     required property Dialog shortcuts
+    required property Dialog guide
     required property Dialog about
     required property bool reframing
     signal useMedia(int index)
     Component.onCompleted: insertMenu(0, fileMenu)
+
+    delegate: MenuBarItem {
+        hoverEnabled: true
+        palette.mid: down ? "#d998ad" : "#f0b4ca"
+        palette.buttonText: highlighted || down ? "#20122d" : "#f6eaf6"
+    }
 
     readonly property bool ready: host.fileCommandsAvailable && !reframing
     readonly property bool workspace: ready && !host.previewExpanded
@@ -81,7 +88,7 @@ MenuBar {
     property alias previousFrameKey: previous
     property alias nextFrameKey: next
 
-    Menu {
+    CutMenu {
         title: qsTr("&Edit")
         objectName: "editMenu"
         Command {
@@ -171,7 +178,7 @@ MenuBar {
         }
     }
 
-    Menu {
+    CutMenu {
         title: qsTr("&Clip")
         objectName: "clipMenu"
         Action {
@@ -259,7 +266,7 @@ MenuBar {
         }
     }
 
-    Menu {
+    CutMenu {
         title: qsTr("&Timeline")
         objectName: "timelineMenu"
         Command {
@@ -314,7 +321,7 @@ MenuBar {
         }
     }
 
-    Menu {
+    CutMenu {
         title: qsTr("&Playback")
         objectName: "playbackMenu"
         Command {
@@ -402,7 +409,7 @@ MenuBar {
         }
     }
 
-    Menu {
+    CutMenu {
         title: qsTr("Cap&tions")
         objectName: "captionsMenu"
         Action {
@@ -447,7 +454,7 @@ MenuBar {
             enabled: bar.editing && editor.captions.length > 0
             onTriggered: editor.setCaptionsVisible(!editor.captionsVisible)
         }
-        Menu {
+        CutMenu {
             title: qsTr("Caption Style")
             Action {
                 objectName: "captionClean"
@@ -470,7 +477,7 @@ MenuBar {
         }
     }
 
-    Menu {
+    CutMenu {
         title: qsTr("&View")
         objectName: "viewMenu"
         Command {
@@ -519,7 +526,7 @@ MenuBar {
         }
     }
 
-    Menu {
+    CutMenu {
         title: qsTr("&Window")
         objectName: "windowMenu"
         Command {
@@ -565,9 +572,18 @@ MenuBar {
         }
     }
 
-    Menu {
+    CutMenu {
         title: qsTr("&Help")
         objectName: "helpMenu"
+        Action {
+            objectName: "helpGuide"
+            text: qsTr("Cutkind Help")
+            enabled: bar.ready
+            onTriggered: {
+                if (editor.playing) editor.togglePlayback()
+                bar.guide.open()
+            }
+        }
         Command {
             id: help
             objectName: "helpShortcuts"

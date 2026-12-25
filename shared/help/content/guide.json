@@ -1,0 +1,224 @@
+[
+  {
+    "id": "start",
+    "title": "Make your first video",
+    "covers": ["Local launch", "Still images", "Separate audio files", "Offline user guide"],
+    "image": {"all": "editor"},
+    "caption": "The preview shows the frame under the playhead. The timeline shows how the clips fit together.",
+    "steps": [
+      {"mac": "Drag a video from Finder onto V1 in the timeline. To collect videos, still images or sound files first, choose Import. Drag an item from Media to a track or click its plus button to append it.",
+       "ios": "On Start an edit, tap Try a sample edit to practice with two silent scenes. For your own footage, tap Add from Photos or Browse Files and select videos in playback order. Download cloud-only videos first.",
+       "android": "On Start an edit, tap Try a sample edit for two practice scenes. Use Add from Photos for videos and stills or Browse Files for video, images and separate audio files. Download cloud-only items first."},
+      {"mac": "Add a second clip after the first. A video with sound creates a matching sound clip on a free audio track. Select the picture or sound separately to change it.",
+       "ios": "Tap Add to bring in another video. Use the clip arrows to select it, then the two-way arrow and Move earlier or Move later to change the order.",
+       "android": "Use the plus button to add media. Tap a clip to select it. Swipe the tools below the timeline sideways to find more actions."},
+      {"all": "Press Play to watch the cut. Pause and move the playhead inside the first clip. Choose Split, select the unwanted piece and choose Delete. Undo puts it back."},
+      {"all": "Save a project to keep editing later. Use Export to make a video you can watch or share. You can edit and export local footage offline."},
+      {"mac": "Return here with Help → Cutkind Help. Open Help → Keyboard Shortcuts to see the keys for your keyboard.",
+       "mobile": "To return to this guide while editing, tap Cutkind at the top of the editor, then Cutkind Help."}
+    ]
+  },
+  {
+    "id": "cut",
+    "title": "Split, trim and rearrange clips",
+    "covers": ["Clip menu", "Split, trim, delete", "Undo and redo"],
+    "image": {"all": "trim"},
+    "caption": "Use the start and end of the selected clip to control which frames play.",
+    "steps": [
+      {"mac": "Select a clip and scrub the ruler. Use the arrows beside Play to step one frame at a time. Choose Split at an interior frame, or right-click the clip and choose Split track here to cut at the pointer.",
+       "mobile": "Drag along the timeline to scrub. The buttons beside Play move one frame. Tap Split inside the clip, or press and hold a clip and choose Split track here to cut at your finger."},
+      {"mac": "Drag either edge to trim. For precise placement enter the timeline start, source in and duration in the inspector, then click Apply. Drag the middle of a clip to move it.",
+       "ios": "Tap Trim. Move the start and end sliders or use the single-frame controls, then tap Apply. The next video follows the new end. Use Move clip to change the order.",
+       "android": "Tap Trim, set In and Out, then Apply. Trimming can leave a gap. Use Move to set the start frame, switch tracks or swap adjacent clips."},
+      {"all": "There are 30 frames in a second. An end at frame 90 stops just before frame 90, so keeping frames 30 through 89 gives exactly two seconds."},
+      {"mac": "Delete leaves a gap. Ripple delete closes it by shifting later clips on the same track. Check separate audio after changing picture timing.",
+       "ios": "Delete removes the selected video from the sequence. Check the timing of extracted audio and captions after shortening the picture.",
+       "android": "Delete leaves the other clips in place. To close a gap, put the playhead at its beginning, select the later clip and use Move to adjust its Start."},
+      {"all": "Use Undo to reverse the last change or Redo to restore it. Trimming and deleting leave the original media intact."}
+    ]
+  },
+  {
+    "id": "frame",
+    "title": "Fit, fill and position the picture",
+    "covers": ["9:16 and 16:9, Fit and Fill", "Zoom and reposition", "Animated framing (keyframes)"],
+    "image": {"mac": "frame", "mobile": "editor"},
+    "caption": "Choose the shape of the whole video first, then adjust the selected picture.",
+    "steps": [
+      {"all": "Choose 9:16 for a vertical video or 16:9 for landscape. Move the playhead onto the clip you want to frame."},
+      {"mac": "Above the preview, choose Fit to see the entire picture or Fill to crop the edges. Neither stretches the picture.",
+       "ios": "Tap Fill to crop the edges or Fit to keep the whole picture. The button shows the action you can take. Switching modes resets the zoom and centers the picture.",
+       "android": "Swipe the tool row to Frame. Choose Fit for the entire picture or Fill to crop the edges. Switching modes resets your custom framing."},
+      {"mac": "Pinch on the trackpad or use Clip zoom from 25% to 400%. Drag the picture to reposition it. Click the percentage to return to 100%. Double-click the preview to inspect it and press Escape to return.",
+       "ios": "Spread two fingers on the preview to zoom in or pinch to zoom out, from 0.25× to 8×. Drag with one finger to reposition the picture. Undo reverses one gesture.",
+       "android": "Set Zoom from 25% to 400%. Use Horizontal and Vertical to bring your subject back into view. Tap Apply and check the preview."},
+      {"mac": "For a slow push in, open Effects → Crop & reframe. Add a key at the start, move the playhead later, increase the zoom and add another key. Set static framing applies a single framing across the clip."},
+      {"all": "If you see black bars in Fit, the picture has a different shape from the canvas. Try Fill and check that faces stay inside the frame throughout the shot."}
+    ]
+  },
+  {
+    "id": "tracks",
+    "title": "Arrange tracks and extract audio",
+    "covers": ["Multiple video and audio tracks", "Extract audio", "Hide and mute tracks", "Waveform", "Blend modes"],
+    "image": {"mac": "tracks", "mobile": "editor"},
+    "caption": "The track labels help you tell picture and sound apart.",
+    "steps": [
+      {"mac": "Use Add track in the timeline toolbar for a new video or audio lane. Drag a cutaway above V1. Overlap two video clips and choose a blend mode on the upper clip in Effects to combine the pictures.",
+       "ios": "The filmstrip contains one picture sequence. Drag the video or the green waveform to scrub the same edit. No audio means the clip is silent. Muted means you can use Unmute.",
+       "android": "Use Add track for a video or audio lane. Move a cutaway above V1. The highest visible picture replaces the one below. Gaps with no visible picture show black."},
+      {"mac": "Sound normally separates on placement. Right-click the video and choose Show extracted audio to find it. For a combined clip choose Extract audio to audio track. To use only the sound, drop a source video onto an audio track.",
+       "mobile": "Press and hold a video that has sound and choose Extract audio to audio track. The sound moves to an available lane at the same time. The video stops playing its own copy."},
+      {"mac": "Use the eye beside a picture track to hide it or the speaker beside a sound track to mute it. Both switches affect export. Check the sound track even when you hide the picture.",
+       "ios": "Remove an audio join before extracting. Tap the A1 label to switch between extracted lanes. Hold the sound to split, edit or delete it. Use Mute on an individual clip to silence it.",
+       "android": "Tap the track menu to select a short clip, import into that lane, hide picture or mute sound. Hiding video leaves its sound playing. Check both switches before exporting."},
+      {"all": "Play across the cut to check sync. If you separated the wrong sound, use Undo immediately to reverse the extraction."}
+    ]
+  },
+  {
+    "id": "transitions",
+    "title": "Blend two clips at a cut",
+    "covers": ["Video transitions", "Audio joins (linear, equal power, smooth, dip)", "Clip picture fades"],
+    "image": {"mac": "transition", "mobile": "editor"},
+    "caption": "A transition needs a cut between two clips on the same track.",
+    "steps": [
+      {"all": "Place two clips end to end. If there is a gap, close it first. Leave enough material on each side for the overlap."},
+      {"mac": "Right-click the incoming clip and choose Add transition, or use Transition to next clip on the first one. Preview a style in the transition browser and apply it. For a fade at the very beginning or end, set the picture fade length in Effects.",
+       "mobile": "Press and hold the incoming clip and choose Add transition. On the first clip use Transition to next clip. Choose Dip to black or Dip to white. A 15-frame overlap takes half a second."},
+      {"mac": "Select the separate sound clips for an audio crossfade. Adjust the overlap and listen from just before the cut.",
+       "ios": "For embedded sound, select the second clip and open Audio → From previous clip. For extracted sound, hold the sound clip to choose an audio transition.",
+       "android": "For an audio join, press and hold the sound clip at the cut and choose a transition. A picture transition changes the video track separately."},
+      {"all": "Try Equal power to keep a steady perceived level, Linear for a simple crossfade, Smooth for a softer curve or Dip to silence for a pause. Check sync after the overlap shortens the edit."},
+      {"mobile": "Hold the clip again and use Change transition to replace or remove the transition."}
+    ]
+  },
+  {
+    "id": "sound",
+    "title": "Set volume, fades and voice levels",
+    "covers": ["Clip volume", "Sound fades", "Sound effects", "Track volume, timeline keyframes and track fades", "Dialogue, Music and Effects submix buses, automatic music ducking", "Noise reduction and speech cleanup"],
+    "image": {"mac": "mixer", "mobile": "editor"},
+    "caption": "Select a clip with sound to adjust the mix. Silent footage has no volume to change.",
+    "steps": [
+      {"mac": "Drag the line on a sound clip up or down, or enter its volume in the inspector. Set clip fades in frames. Use Effects on the sound clip to add or adjust sound effects.",
+       "ios": "Use a video with sound. The sample is silent. Drag vertically on the waveform or extracted clip line to change volume. Open Audio for fade times and an effect such as Room or Echo, then tap Apply.",
+       "android": "Select a clip with sound. Drag its volume line up or down or open Audio. Set volume, mute, fades and an effect such as Room or Echo, then tap Apply."},
+      {"all": "100% keeps the original level. 0% silences it. You can raise a quiet recording to 400%, but lower it if loud passages crackle."},
+      {"mac": "Open Audio mixer in the Clip inspector and select the track.",
+       "ios": "Open Cutkind → Audio mixer. V1 is the video sequence. A1 and later lanes contain extracted sound.",
+       "android": "Swipe through the editing tools and open Mixer. Select the track you want to adjust."},
+      {"all": "For a gradual change, set a key at the playhead, move to a later frame and set a lower keyframe volume. The level changes between the two keys. Track fades affect the ends of the track."},
+      {"all": "Route voice and background tracks to Dialogue and Music. Set Duck music by to 75% to leave music at one quarter of its level during speech. Use the Effects bus for other sounds."},
+      {"all": "Try Noise reduction for quiet passages or Speech cleanup to tame loud peaks. Apply the mix and listen again. If a clip is silent, check mute, the clip level, track level and the assigned bus."}
+    ]
+  },
+  {
+    "id": "rhythm",
+    "title": "Change speed, freeze and cut to beats",
+    "covers": ["Playback speed", "Speed ramps and freeze frames", "Beat and marker alignment"],
+    "image": {"all": "rhythm"},
+    "caption": "Use the timing tools to adjust speed or align cuts to markers.",
+    "steps": [
+      {"mac": "Select a video and open Speed ramp & freeze in the Clip inspector.",
+       "ios": "Tap the metronome beside the clip selector. Choose Speed & freeze.",
+       "android": "Select a video, swipe the tool row and tap Speed."},
+      {"all": "Choose a source frame and a speed from 25% to 400%. Add a speed key. One key sets a constant speed. For gradual acceleration, set 100% at the start and 200% at the end."},
+      {"mac": "Choose a source frame before the end and set Hold to 30 frames. Choose Freeze, then Done. The picture holds for one second. Matching sound follows until moved or trimmed separately.",
+       "ios": "Choose a source frame before the end, set 30 hold frames and tap Freeze at frame, then Apply. This inserts one silent second. Extracted audio stays independent.",
+       "android": "Choose a source frame before the end, set Freeze length to 30 and tap Add freeze, then Apply. This inserts one silent second. Extracted audio stays independent."},
+      {"all": "Play across the change and check later cuts. Reset timing removes the speed keys and freeze."},
+      {"mac": "To cut on a beat, position the playhead on the first downbeat. Use the marker button for one point or Beats for a grid. Snap clips to the markers or split at the nearest marker.",
+       "ios": "Position the playhead on the first downbeat. In the metronome menu use Add marker or Add beats. Select a clip and choose Split at nearest marker.",
+       "android": "Position the playhead on the first downbeat. Open Markers and add one marker or use Add beats from playhead. Jump or split at the nearest valid marker."},
+      {"all": "Enter the tempo yourself. At 120 BPM the beats are 15 frames apart. Markers help you edit and stay out of the exported video."}
+    ]
+  },
+  {
+    "id": "color",
+    "title": "Correct color and apply looks",
+    "covers": ["Color correction & grading", "Image adjustments", "Visual effects with keyframes", "Adjustment layers", "Dropdown and submenu contrast"],
+    "image": {"all": "color"},
+    "caption": "Use the scopes to check brightness and color on the selected frame.",
+    "steps": [
+      {"mac": "Select a picture clip and open Color correction & grading in the Effects inspector. For quick changes to brightness, contrast or saturation, use Image adjustments.",
+       "mobile": "Select a picture clip, find a frame with both shadows and highlights and tap Color."},
+      {"all": "Adjust Exposure to brighten or darken the shot. Move White balance horizontally for temperature and vertically for tint. Use the RGB histogram to compare colors or Luma waveform to inspect brightness."},
+      {"all": "To use a saved look, choose Import LUT and open a 3D .cube file. Reduce LUT mix if the result is too strong. Select a tonal range or a feathered ellipse or rectangle to limit the change."},
+      {"all": "Choose Apply to grade the clip. To start over, use Reset color followed by Apply."},
+      {"mac": "For a visual effect, open Add effect, choose a style and set its controls. For an animated parameter, add keys at two different playhead positions with different values."},
+      {"mac": "To span several cuts, open Layers. The current choice stays bold while the rose row follows your pointer or arrow keys. Click or press Return to choose Black & white, Sepia or Negative.",
+       "ios": "For a look across several cuts, open the metronome menu → Adjustment layers. Tap Black & white, Sepia or Negative.",
+       "android": "For a look across several cuts, swipe the toolbar to Layers. Tap Black & white, Sepia or Negative."},
+      {"all": "Set the start, end and amount, then add the layer. Check a frame inside and outside its range. Titles and captions sit above the look."}
+    ]
+  },
+  {
+    "id": "graphics",
+    "title": "Add titles and animate a lower third",
+    "covers": ["Motion graphics and typography", "Safe-margin guides", "Titles and reusable styles"],
+    "image": {"all": "graphics"},
+    "caption": "Graphics has its own frame control for moving and revealing text over a shot.",
+    "steps": [
+      {"mac": "For a simple title use Add title at the playhead. Select the title and edit its text and style in the inspector.",
+       "ios": "For a simple title open the metronome menu → Title styles. Enter the text. Use Existing titles to reuse a style at another point.",
+       "android": "For a simple title tap Titles and enter the text. To reuse its style, move to a gap, select the earlier title and tap Reuse style at playhead."},
+      {"all": "Pick Headline, Lower third, Editorial or Caption format. Each title keeps its own copy of the formatting."},
+      {"all": "For an animated name and role, move to a point with at least three seconds left. Open Graphics, choose Lower third, type both lines and set Length to 90 frames."},
+      {"all": "Choose a Rectangle mask. At local frame 0, set Width to 0%. At frame 12, change Width to 100%. The name wipes on over 0.4 seconds."},
+      {"all": "At frame 75 add a key. At frame 89 set Opacity to 0%. Scrub the graphic to check the fade. Turn on Safe margins to keep text inside the inner 10% guide. The guides appear only in preview."},
+      {"all": "Choose Apply. To revise the graphic, move the playhead inside it and open Graphics again."}
+    ]
+  },
+  {
+    "id": "captions",
+    "title": "Write, correct and style captions",
+    "covers": ["Captions: edit, style, burn-in", "Correct a caption in the list", "Caption animation", "SRT import and export", "On-device transcription"],
+    "image": {"all": "captions"},
+    "caption": "Edit the text and timing of one caption, then choose how all captions appear.",
+    "steps": [
+      {"mac": "Move to the first word and choose Captions → Add Caption at Playhead. Enter the line and its frame range. For existing subtitles use File → Import and select an SRT file.",
+       "mobile": "Pause on the first word and tap Captions. Type a short line and set the start and end frames. Move to a gap to add another caption."},
+      {"mac": "For automatic captions, choose Generate Captions with a local transcription model set up. The edited timeline audio is transcribed on this Mac. Check muted tracks first and review the result before replacing existing captions."},
+      {"all": "The end frame is excluded. A caption starting at 30 and ending at 90 appears for two seconds. Play the line back to check it disappears before the next speaker."},
+      {"mac": "Click the words in the list to correct them. Return or Apply saves. Escape cancels. Click the timestamp to select the cue and adjust timing. Open Captions → Format to change the whole track.",
+       "mobile": "Under Other captions tap the words to correct a line without changing the timing. Use All captions to adjust the whole track. Tap Apply to keep your changes or Cancel to discard them."},
+      {"all": "Try Clean or Punch. Adjust the font, size, background and placement. Animation can follow the preset with Auto, stay still with None, or use Fade or Pop."},
+      {"all": "Turn on Show on video and check the preview. Visible captions become part of the exported picture. Turn it off if you need a clean copy."},
+      {"mac": "To deliver separate subtitles choose File → Export and select SRT. The file carries words and timing. Save the project to retain styles."}
+    ]
+  },
+  {
+    "id": "save",
+    "title": "Save, reopen and recover projects",
+    "covers": ["Autosaved recovery", "Open the same project on every platform", "Self-contained project file"],
+    "image": {"all": "editor"},
+    "caption": "Save a project to keep the timeline and individual clips editable.",
+    "steps": [
+      {"mac": "Choose File → Save for a .cutkind project. Use Save As to keep a separate version. The project points to the original media, so keep those files with your backup.",
+       "ios": "Tap Cutkind → Save Project to Files. Choose a folder and name, then Save. The .cutkindios file includes each full source video, even muted sound and trimmed footage.",
+       "android": "Tap Cutkind → Save Project. Choose a folder and name in the file picker. The .cutkindandroid file includes complete sources, even muted or trimmed material."},
+      {"mac": "Choose File → Open Project or Open Recent, or double-click the project in Finder. If you moved a source file, use Link in Media to locate it again.",
+       "mobile": "Tap Open Project on the start screen or in the Cutkind menu. Save the current draft before replacing it. You edit a local copy, so save again to update your backup."},
+      {"mac": "After an unexpected quit, use the recovery prompt on restart and save the recovered project. The file on disk reflects the last explicit save. Exporting a movie leaves project changes unsaved.",
+       "mobile": "Cutkind keeps one autosaved draft on this device. Reopen the app to resume it. If the draft fails to load, reopen Cutkind to retry before starting over. Save a project separately before starting a new edit or removing the app."},
+      {"all": "Projects use different formats on Mac, Apple mobile and Android. To send someone a movie that plays across platforms, export an MP4. A movie cannot restore the editable timeline."}
+    ]
+  },
+  {
+    "id": "export",
+    "title": "Export and share a video",
+    "covers": ["MP4 export", "Share a finished video", "MOV export", "MKV and WebM export", "Export resolution", "Save to photo library"],
+    "image": {"all": "export"},
+    "caption": "Export makes a playable movie. Keep a separate project if you plan to make changes.",
+    "steps": [
+      {"all": "Play the last few seconds, check the framing and listen for muted tracks. Check caption visibility and save your project."},
+      {"mac": "Choose Export video or File → Export → Video. Enter a file name. MP4 at 1080p and High quality is a good starting point. You can also choose MOV, MKV or WebM, a resolution from 360p to 4K, or custom dimensions.",
+       "ios": "Tap Export and keep Cutkind open while it makes a 1080p MP4. Wait for Your video is ready.",
+       "android": "Tap Export and choose a supported MP4 resolution. Available sizes depend on your device. Try a lower setting if the encoder cannot finish."},
+      {"mac": "Click Choose folder and select a location to start rendering. Use Show in Finder to locate the result.",
+       "ios": "Choose Save to Photos or Share or save to Files before tapping Done. Closing the sheet removes the temporary movie.",
+       "android": "Choose Save to Photos for Movies/Cutkind or Save to Files for a folder you select. Export can continue in the background. Use Cancel export to stop it."},
+      {"mac": "Choose a social site after export. Sign in there, drag the saved video into its upload area or use its file picker, then review the post.",
+       "ios": "Choose a destination to save the movie to Photos and open the app or site. Select the video there. If you prefer to skip Photos access, use the system share sheet.",
+       "android": "Choose a destination to send the MP4 to an installed app. If the app cannot receive it, choose Share with another app or open the site and select the saved file."},
+      {"all": "TikTok, YouTube, Instagram, Facebook and X handle their own sign-in and publishing. Cutkind never posts automatically. If saving fails, check free space for both the render and the final copy."}
+    ]
+  }
+]

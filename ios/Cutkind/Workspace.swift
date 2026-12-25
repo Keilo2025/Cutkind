@@ -15,6 +15,7 @@ struct Workspace: View {
     @State private var editingGraphics = false
     @State private var safeMargins = false
     @State private var captioning = false
+    @State private var showingHelp = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,6 +48,7 @@ struct Workspace: View {
                 .background(Ink.panel.ignoresSafeArea(edges: .bottom))
             }
         }
+        .sheet(isPresented: $showingHelp) { HelpGuide() }
         .sheet(item: $trimming) { clip in
             TrimView(clip: clip, media: editor.store.media) { revised in
                 let i = editor.index
@@ -101,6 +103,11 @@ struct Workspace: View {
                 Divider()
                 Button("Undo", systemImage: "arrow.uturn.backward") { editor.undo() }.disabled(!editor.canUndo)
                 Button("Redo", systemImage: "arrow.uturn.forward") { editor.undo(true) }.disabled(!editor.canRedo)
+                Divider()
+                Button("Cutkind Help", systemImage: "questionmark.circle") {
+                    editor.pause()
+                    showingHelp = true
+                }
             } label: {
                 HStack(spacing: 5) {
                     Mark()
