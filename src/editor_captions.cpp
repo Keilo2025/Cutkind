@@ -292,6 +292,17 @@ void Editor::setCaptionStyle(int style)
     commit(std::move(next));
 }
 
+void Editor::setCaptionFormat(const QVariantMap &fields)
+{
+    auto next = project_;
+    if (!next.captionFormat.read(QJsonObject::fromVariantMap(fields))) {
+        setStatus(QStringLiteral("Check the caption format and colors."));
+        return;
+    }
+    if (next.captionFormat != project_.captionFormat)
+        commit(std::move(next));
+}
+
 void Editor::setCaptionsVisible(bool visible)
 {
     if (visible == captionsVisible())

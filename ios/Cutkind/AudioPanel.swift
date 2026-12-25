@@ -5,14 +5,16 @@ struct AudioPanel: View {
     @Environment(\.dismiss) private var dismiss
     let clip: Clip
     let limit: Int
+    let detached: Bool
     let save: (ClipSound, AudioJoin?) -> Void
     @State private var sound: ClipSound
     @State private var style: AudioJoin.Style?
     @State private var overlap: Int
 
-    init(clip: Clip, limit: Int, save: @escaping (ClipSound, AudioJoin?) -> Void) {
+    init(clip: Clip, limit: Int, detached: Bool = false, save: @escaping (ClipSound, AudioJoin?) -> Void) {
         self.clip = clip
         self.limit = limit
+        self.detached = detached
         self.save = save
         _sound = State(initialValue: clip.sound ?? ClipSound())
         _style = State(initialValue: clip.incoming?.style)
@@ -24,7 +26,7 @@ struct AudioPanel: View {
             Form {
                 Section {
                     if clip.muted { Label("Unmute this clip to hear your edits.", systemImage: "speaker.slash") }
-                    percent("Volume", $sound.volume)
+                    percent("Volume", $sound.volume, maximum: ClipSound.maxVolume)
                     duration("Fade in", $sound.fadeIn, 0...clip.frames)
                     duration("Fade out", $sound.fadeOut, 0...clip.frames)
                 } header: { Text("Clip sound") }
@@ -37,10 +39,12 @@ struct AudioPanel: View {
                     if sound.effect != .none { percent("Amount", $sound.amount) }
                 }
                 Section {
-                    if limit >= 2 {
+                    if clip.incoming?.style.isPicture == true {
+                        Text("Change the picture transition on the timeline.")
+                    } else if limit >= 2 {
                         Picker("Transition", selection: $style) {
                             Text("None").tag(nil as AudioJoin.Style?)
-                            ForEach(AudioJoin.Style.allCases, id: \.self) { option in
+                            ForEach(AudioJoin.Style.audio, id: \.self) { option in
                                 Text(option.title).tag(Optional(option))
                             }
                         }
@@ -50,13 +54,15 @@ struct AudioPanel: View {
                             .foregroundStyle(Ink.soft)
                     }
                 } header: { Text("From previous clip") } footer: {
-                    if style != nil {
+                    if detached && style != nil {
+                        Text("Only this audio track shifts by the overlap.")
+                    } else if style != nil && style?.isPicture != true {
                         Text("The picture cuts earlier while the sounds overlap. This shortens the sequence by \(seconds(overlap)).")
                     }
                 }
                 Button("Reset audio") {
                     sound = ClipSound()
-                    style = nil
+                    if clip.incoming?.style.isPicture != true { style = nil }
                     overlap = min(15, limit)
                 }
             }
@@ -78,11 +84,11 @@ struct AudioPanel: View {
         String(format: "%.2f s", Double(frames) / Double(Timeline.fps))
     }
 
-    private func percent(_ name: String, _ value: Binding<Int>) -> some View {
+    private func percent(_ name: String, _ value: Binding<Int>, maximum: Int = 100) -> some View {
         VStack {
             HStack { Text(name); Spacer(); Text("\(value.wrappedValue)%").monospacedDigit().foregroundStyle(Ink.rose) }
             Slider(value: Binding(get: { Double(value.wrappedValue) }, set: { value.wrappedValue = Int($0.rounded()) }),
-                   in: 0...100, step: 1).accessibilityLabel(name)
+                   in: 0...Double(maximum), step: 1).accessibilityLabel(name)
         }
     }
 

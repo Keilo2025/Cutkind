@@ -86,6 +86,12 @@ public:
             if (sample) {
                 image = images_->thumbnails.value(parts[3]);
                 previous = images_->thumbnails.value(parts.value(4));
+            } else if (parts[0] == "graphic") {
+                image = images_->graphic;
+            } else if (parts[0] == "graded") {
+                image = images_->graded;
+            } else if (parts[0] == "scope") {
+                image = images_->scope;
             } else {
                 image = id.startsWith("monitor/") ? images_->frame : images_->thumbnails.value(id);
             }

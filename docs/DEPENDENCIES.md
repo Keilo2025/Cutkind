@@ -11,6 +11,12 @@ development build uses shared libraries from the local toolchain.
 | SDL | Homebrew SDL 2.32.10. MLT uses its audio consumer for preview playback. [SDL license](https://github.com/libsdl-org/SDL/blob/release-2.32.10/LICENSE.txt) |
 | whisper.cpp | Optional local transcription. After `scripts/setup-captions.sh`, Mac builds include `whisper-cli` in `Contents/Helpers` and the English `ggml-base.en-q5_1.bin` model and whisper.cpp license in `Contents/Resources/whisper`. Use a clean build directory with `-DCUTKIND_BUNDLE_WHISPER=OFF` for an external-only build. [whisper.cpp source and license](https://github.com/ggml-org/whisper.cpp) |
 
+## Android
+
+The [Android build](../android/app/build.gradle.kts) uses Kotlin, Kotlin serialization, Jetpack Compose, Material icons, AndroidX Activity and Lifecycle, and Media3 1.11.2 (ExoPlayer, Effect and Transformer). It uses Android's platform codecs. The launcher artwork is the original Cutkind icon. Review [AndroidX](https://android.googlesource.com/platform/frameworks/support/), [Media3](https://github.com/androidx/media) and [Kotlin serialization](https://github.com/Kotlin/kotlinx.serialization) notices, resolved transitive artifacts and any native libraries in the final bundle before release.
+
+## Test footage
+
 The demo footage is used for private local verification. It is excluded
 from the source tree and app bundle. The two clips come from MDN’s
 `flower.mp4` and Chromium’s `bear-1280x720.mp4`. FFmpeg generated the A/V

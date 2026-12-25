@@ -1,11 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "effects.h"
+#include "grade.h"
 
 #include <QPainter>
 #include <algorithm>
 #include <cmath>
 
 namespace cutkind {
+
+std::span<const GradeControl> gradeCatalog()
+{
+    static constexpr GradeControl controls[] = {
+        {"ev", "Exposure", &Grade::ev, -30, 30},
+        {"temperature", "Temperature", &Grade::temperature, -100, 100},
+        {"tint", "Tint", &Grade::tint, -100, 100},
+        {"intensity", "LUT mix", &Grade::intensity, 0, 100},
+        {"target", "Tonal range", &Grade::target, 0, 3}, // All, Shadows, Midtones, Highlights
+        {"mask", "Mask", &Grade::mask, 0, 2}, // None, Ellipse, Rectangle
+        {"centerX", "Center X", &Grade::centerX, 0, 100},
+        {"centerY", "Center Y", &Grade::centerY, 0, 100},
+        {"width", "Width", &Grade::width, 1, 100},
+        {"height", "Height", &Grade::height, 1, 100},
+        {"feather", "Feather", &Grade::feather, 0, 100}
+    };
+    return controls;
+}
 
 int Effect::amountAt(int frame) const
 {

@@ -1,0 +1,16 @@
+{
+  "sourceFrames": 60,
+  "keys": [{"frame": 0, "speed": 100}, {"frame": 60, "speed": 200}],
+  "freezeAt": 30,
+  "freezeFrames": 15,
+  "outputEnds": [6, 11, 16, 20, 24, 39, 43, 47, 50, 53, 57],
+  "duration": 57,
+  "bpm": 120,
+  "origin": 3,
+  "markers": [3, 18, 33, 48],
+  "adjustment": {"start": 12, "end": 45, "id": "mono", "amount": 100},
+  "title": {"start": 8, "end": 22, "style": "Headline", "text": "Cutkind"},
+  "caption": {"start": 39, "end": 56, "animation": "Fade", "text": "Go"},
+  "captionAlpha": [0, 0.5, 1, 1, 0.5, 0],
+  "captionFrames": [39, 42, 45, 49, 52, 55]
+}

@@ -10,12 +10,22 @@ struct Workspace: View {
     let newEdit: () -> Void
     @State private var trimming: Clip?
     @State private var mixing: Clip?
+    @State private var showMixer = false
+    @State private var grading: Clip?
+    @State private var editingGraphics = false
+    @State private var safeMargins = false
+    @State private var captioning = false
 
     var body: some View {
         VStack(spacing: 0) {
             header
             if let clip = editor.selected {
                 Monitor(editor: editor)
+                    .overlay {
+                        if safeMargins {
+                            SafeGuides().aspectRatio(editor.draft.vertical ? 9.0 / 16 : 16.0 / 9, contentMode: .fit)
+                        }
+                    }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Video preview")
@@ -45,6 +55,28 @@ struct Workspace: View {
                 editor.edit(at: next.start(i)) { $0 = next }
             }
         }
+        .sheet(isPresented: $editingGraphics) {
+            GraphicsPanel(draft: editor.draft, frame: editor.frame, guides: $safeMargins) { items, target in
+                editor.edit(at: target) { $0.graphics = items.isEmpty ? nil : items }
+            }
+        }
+        .sheet(isPresented: $captioning) {
+            CaptionPanel(draft: editor.draft, frame: editor.frame) { track, target in
+                editor.edit(at: target) { $0.setCaptions(track) }
+            }
+        }
+        .sheet(item: $grading) { clip in
+            let i = editor.index
+            GradePanel(clip: clip, source: editor.selectedSource, vertical: editor.draft.vertical,
+                       offset: editor.frame - editor.draft.start(i)) { grade in
+                editor.edit { $0.clips[i].grade = grade == Grade() ? nil : grade }
+            }
+        }
+        .sheet(isPresented: $showMixer) {
+            MixerPanel(draft: editor.draft, frame: editor.frame) { mix in
+                editor.edit { $0.setMixer(mix) }
+            }
+        }
         .sheet(item: $mixing) { clip in
             let i = editor.index
             AudioPanel(clip: clip, limit: editor.draft.joinLimit(i)) { sound, join in
@@ -60,6 +92,9 @@ struct Workspace: View {
     private var header: some View {
         HStack(spacing: 10) {
             Menu {
+                if editor.draft.allClips.contains(where: { $0.hasAudio }) {
+                    Button("Audio mixer", systemImage: "slider.vertical.3") { editor.pause(); showMixer = true }
+                }
                 Button("Save Project to Files", systemImage: "square.and.arrow.down") { editor.saveProject() }
                 Button("Open Project", systemImage: "folder") { editor.pause(); openProject = true }
                 Button("New edit", systemImage: "doc.badge.plus", action: newEdit)
@@ -139,6 +174,7 @@ struct Workspace: View {
             icon("Next clip", "chevron.right") { editor.seek(draft.start(index + 1)) }
                 .disabled(index == draft.clips.count - 1)
             Spacer(minLength: 0)
+            RhythmMenu(editor: editor)
             if draft.clips.count > 1 {
                 Menu {
                     Button("Move earlier", systemImage: "arrow.left") { editor.move(by: -1) }.disabled(index == 0)
@@ -171,6 +207,9 @@ struct Workspace: View {
                     $0.clips[i].framing = nil
                 }
             }
+            tool("Graphics", "textformat") { editor.pause(); editingGraphics = true }
+            tool("Captions", "captions.bubble") { editor.pause(); captioning = true }
+            tool("Color", "circle.hexagongrid.fill") { editor.pause(); grading = clip }
             tool("Audio", "waveform") { editor.pause(); mixing = clip }.disabled(!clip.hasAudio)
             tool(clip.muted ? "Unmute" : "Mute", clip.muted ? "speaker.wave.2" : "speaker.slash") {
                 editor.edit { $0.clips[i].muted.toggle() }
@@ -200,7 +239,7 @@ private struct TrimView: View {
     @State private var lastEdge = false
     @State private var image: UIImage?
 
-    private var position: Int { lastEdge ? clip.end - 1 : clip.first }
+    private var position: Int { clip.sourceFrame(at: lastEdge ? clip.frames - 1 : 0) }
     var body: some View {
         NavigationStack {
             VStack(spacing: 14) {
@@ -234,7 +273,7 @@ private struct TrimView: View {
     private func edge(_ title: String, end: Bool) -> some View {
         let value = end ? clip.end : clip.first
         let minimum = end ? clip.first + 1 : 0
-        let maximum = end ? clip.sourceFrames : clip.end - 1
+        let maximum = end ? clip.trimLimit : clip.end - 1
         func update(_ n: Int) {
             lastEdge = end
             let bounded = max(minimum, min(maximum, n))
@@ -251,7 +290,7 @@ private struct TrimView: View {
                 Button { update(value - 1) } label: { Image(systemName: "minus").frame(width: 44, height: 44) }
                     .disabled(value == minimum).accessibilityLabel("\(title) earlier")
                 Slider(value: Binding(get: { Double(value) }, set: { update(Int($0)) }),
-                       in: 0...Double(clip.sourceFrames), step: 1)
+                       in: 0...Double(clip.trimLimit), step: 1)
                     .accessibilityLabel(title)
                 Button { update(value + 1) } label: { Image(systemName: "plus").frame(width: 44, height: 44) }
                     .disabled(value == maximum).accessibilityLabel("\(title) later")

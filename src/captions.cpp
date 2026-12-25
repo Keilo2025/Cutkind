@@ -38,6 +38,33 @@ QString timestamp(int frame)
 
 }
 
+QJsonObject CaptionFormat::serialize() const
+{
+    return {{"font", font}, {"size", size}, {"textColor", textColor}, {"background", background},
+            {"backgroundColor", backgroundColor}, {"position", position}, {"alignment", alignment}};
+}
+
+bool CaptionFormat::read(const QJsonObject &fields)
+{
+    const auto color = [](const QJsonValue &value) {
+        static const QRegularExpression hex(QStringLiteral("\\A#[0-9a-fA-F]{6}\\z"));
+        return value.isString() && (value.toString().isEmpty() || hex.match(value.toString()).hasMatch());
+    };
+    const auto face = fields["font"].toString();
+    const auto scale = fields["size"].toInt();
+    const auto y = fields["position"].toString();
+    const auto x = fields["alignment"].toString();
+    if ((face != "System" && face != "Serif" && face != "Mono")
+        || scale < 50 || scale > 200 || scale % 10
+        || !color(fields["textColor"]) || !color(fields["backgroundColor"]) || !fields["background"].isBool()
+        || (y != "Top" && y != "Middle" && y != "Bottom")
+        || (x != "Left" && x != "Center" && x != "Right"))
+        return false;
+    *this = {face, scale, fields["textColor"].toString(), fields["background"].toBool(),
+             fields["backgroundColor"].toString(), y, x};
+    return true;
+}
+
 bool validateCaptions(QVector<Caption> &captions, QString &error)
 {
     std::ranges::sort(captions, {}, &Caption::start);

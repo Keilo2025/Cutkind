@@ -2,7 +2,11 @@
 #pragma once
 
 #include "captions.h"
+#include "graphics.h"
 #include "effects.h"
+#include "mixer.h"
+#include "grade.h"
+#include "rhythm.h"
 #include <QSet>
 #include <QString>
 #include <QVector>
@@ -64,6 +68,7 @@ struct ClipEffects {
     // Unlinked sound on older combined video clips. Audio tracks use fadeIn/Out.
     int soundIn = 0;
     int soundOut = 0;
+    Grade grade;
 
     int audioIn(bool audioOnly) const { return audioOnly || fadeAudio ? fadeIn : soundIn; }
     int audioOut(bool audioOnly) const { return audioOnly || fadeAudio ? fadeOut : soundOut; }
@@ -80,6 +85,7 @@ struct Asset {
 };
 
 struct Clip {
+    static constexpr int maxVolume = 400;
     QString id;
     int asset = -1;
     int track = Track::Video;
@@ -94,6 +100,9 @@ struct Clip {
     QString mixStyle = QStringLiteral("dissolve");
     Easing easing = Easing::Linear;
     ClipStream stream = ClipStream::Source;
+    Timing timing;
+    QString titleStyle = "Original";
+    CaptionFormat titleFormat;
     bool supportsAudio(Kind kind) const
     {
         return kind == Kind::Audio || (kind == Kind::Video && stream != ClipStream::VideoOnly);
@@ -113,8 +122,12 @@ struct Project {
     QVector<Asset> assets;
     QVector<Clip> clips;
     QVector<Caption> captions;
+    QVector<Graphic> graphics;
     CaptionStyle captionStyle = CaptionStyle::Clean;
+    CaptionFormat captionFormat;
     bool showCaptions = true;
+    Rhythm rhythm;
+    Mixer mixer;
 
     QVector<Track> tracks() const;
     bool addTrack(Kind kind);

@@ -46,7 +46,7 @@ final class AudioTests: XCTestCase {
 
     // A fixed-amplitude PCM calibration signal allows decoded AAC level checks
     // without relying on the simulator's playback device or a bundled movie.
-    private func calibration(_ folder: URL) async throws -> URL {
+    private func calibration(_ folder: URL, speech: Range<Int>? = nil) async throws -> URL {
         let video = folder.appending(path: "video.mp4")
         let audio = folder.appending(path: "levels.caf")
         try await Sample.write(to: video)
@@ -57,7 +57,8 @@ final class AudioTests: XCTestCase {
             buffer.frameLength = buffer.frameCapacity
             let channel = try XCTUnwrap(buffer.floatChannelData)[0]
             for i in 0..<Int(buffer.frameLength) {
-                channel[i] = i % 48 < 24 ? 0.1 : -0.1
+                let frame = i / 1600
+                channel[i] = frame >= 60 && speech?.contains(frame - 60) == false ? 0 : (i % 48 < 24 ? 0.1 : -0.1)
             }
             try file.write(from: buffer)
         }
@@ -74,6 +75,185 @@ final class AudioTests: XCTestCase {
         let export = try XCTUnwrap(AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality))
         try await export.export(to: output, as: .mp4)
         return output
+    }
+
+    func testVolumeLine() async throws {
+        struct Fixture: Decodable {
+            struct Drag: Decodable { let dy, volume: Int }
+            let fps, frames, initial: Int
+            let drags: [Drag]
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "volume-line", withExtension: "json"))
+        let f = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        XCTAssertEqual(f.fps, Timeline.fps)
+        let store = DraftStore(root: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        try store.prepare()
+        let source: URL
+        if let shared = Bundle(for: Self.self).url(forResource: "volume-source", withExtension: "mp4") {
+            source = shared
+        } else {
+            source = try await calibration(store.root)
+        }
+        var original = try await Movie.importClip(from: source, into: store.media)
+        original.frames = f.frames
+        original.sound = ClipSound(fadeIn: 5, fadeOut: 4)
+        var draft = Timeline(clips: [original])
+        draft.setVolume(401, for: original.id)
+        XCTAssertEqual(draft.clips.first?.sound?.volume, 400)
+        XCTAssertEqual(draft.version, 11)
+        draft.setVolume(150, for: original.id)
+        XCTAssertEqual(draft.version, 4)
+        draft.setVolume(f.initial, for: original.id)
+        XCTAssertEqual(draft.clips, [original])
+        XCTAssertEqual(draft.version, 1)
+        draft.extractAudio(0)
+        let item = try XCTUnwrap(draft.audio?.first)
+        let baseline = try await Movie.build(draft, media: store.media)
+        let levels = try await Waveform.read(baseline, frames: f.frames, columns: f.frames)
+        let reference = try XCTUnwrap(levels.dropFirst(f.frames / 2).first)
+        XCTAssertGreaterThan(reference, 0.03)
+        for drag in f.drags {
+            let sound = try XCTUnwrap(draft.audio?.first?.clip.sound)
+            draft.setVolume(sound.draggedVolume(dy: CGFloat(drag.dy)), for: item.id)
+            var expected = item
+            expected.clip.sound?.volume = drag.volume
+            XCTAssertEqual(draft.audio, [expected])
+            XCTAssertEqual(draft.version, drag.volume > 200 ? 11 : (drag.volume > 100 ? 4 : 3))
+            XCTAssertEqual(draft.duration, f.frames)
+            try store.save(draft)
+            XCTAssertEqual(try store.read(), draft)
+            let movie = try await Movie.build(draft, media: store.media)
+            let bars = try await Waveform.read(movie, frames: f.frames, columns: f.frames)
+            let level = try XCTUnwrap(bars.dropFirst(f.frames / 2).first)
+            XCTAssertEqual(level / reference, Float(drag.volume) / 100, accuracy: 0.03)
+            if drag.volume == 400 {
+                let output = store.root.appending(path: "Volume.mp4")
+                try await movie.export(to: output)
+                // Compare the same mono downmix for both mono and stereo sources.
+                let encoded = try await Waveform.read(asset: AVURLAsset(url: output),
+                                                      frames: f.frames, columns: f.frames)
+                let exported = try XCTUnwrap(encoded.dropFirst(f.frames / 2).first)
+                XCTAssertEqual(exported / reference, 4, accuracy: 0.12)
+                let attachment = XCTAttachment(contentsOfFile: output)
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+        }
+    }
+
+    func testClipMenu() async throws {
+        struct Fixture: Decodable {
+            let fps, frames, cut, tail, overlap, incomingStart, joinedFrames: Int
+            let transition: String
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "clip-menu", withExtension: "json"))
+        let f = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        XCTAssertEqual(f.fps, Timeline.fps)
+        let store = DraftStore(root: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        try store.prepare()
+        let source = try await calibration(store.root)
+        var original = try await Movie.importClip(from: source, into: store.media)
+        original.first = 3
+        original.frames = f.frames
+        original.sound = ClipSound(volume: 75, fadeIn: 3)
+        var draft = Timeline(clips: [original])
+        let combined = try await Movie.build(draft, media: store.media)
+        draft.extractAudio(0)
+        let item = try XCTUnwrap(draft.audio?.first)
+        XCTAssertEqual(item.clip.sound, original.sound)
+        XCTAssertEqual(item.clip.first, 3)
+        XCTAssertFalse(draft.clips[0].hasAudio)
+        draft.extractAudio(0)
+        XCTAssertEqual(draft.audio?.count, 1)
+        let separated = try await Movie.build(draft, media: store.media)
+        let a = try await Waveform.read(combined, frames: f.frames, columns: f.frames)
+        let b = try await Waveform.read(separated, frames: f.frames, columns: f.frames)
+        XCTAssertEqual(a.count, f.frames)
+        XCTAssertEqual(a, b)
+        draft.splitAudio(item, at: f.cut)
+        XCTAssertEqual(draft.audio?.last?.clip.first, 3 + f.cut)
+        let tail = try XCTUnwrap(draft.audio?.last)
+        draft.setAudio(tail, sound: tail.clip.sound, join: AudioJoin(style: .equalPower, frames: f.overlap))
+        draft.split(at: f.cut)
+        XCTAssertEqual(draft.clips[1].frames, f.tail)
+        draft.clips[1].incoming = AudioJoin(style: try XCTUnwrap(AudioJoin.Style(rawValue: f.transition)), frames: f.overlap)
+        XCTAssertEqual(draft.start(1), f.incomingStart)
+        XCTAssertEqual(draft.duration, f.joinedFrames)
+        try store.save(draft)
+        XCTAssertEqual(try store.read(), draft)
+        let archive = try await ProjectFile.prepare(draft, media: store.media)
+        defer { archive.discard() }
+        let restored = try await ProjectFile.read(archive.url, into: store.media)
+        XCTAssertEqual(Set(restored.allClips.map(\.file)).count, 1)
+        let output = store.root.appending(path: "ClipMenu.mp4")
+        let movie = try await Movie.build(restored, media: store.media)
+        try await movie.export(to: output)
+        let file = AVURLAsset(url: output)
+        let duration = try await file.load(.duration)
+        XCTAssertEqual(duration.seconds, Double(f.joinedFrames) / Double(f.fps), accuracy: 0.01)
+        let attachment = XCTAttachment(contentsOfFile: output)
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    func testMixer() async throws {
+        struct Fixture: Decodable {
+            let fps, frames, speechStart, speechEnd: Int
+            let mixer: Mixer
+            let musicGain: [[Double]]
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "mixer", withExtension: "json"))
+        let f = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        XCTAssertEqual(f.fps, Timeline.fps)
+        let store = DraftStore(root: URL.temporaryDirectory.appending(path: UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.root) }
+        try store.prepare()
+        let active = f.speechStart..<f.speechEnd
+        let source: URL
+        if let shared = Bundle(for: Self.self).url(forResource: "mixer-source", withExtension: "mp4") {
+            source = shared
+        } else {
+            source = try await calibration(store.root, speech: active)
+        }
+        var bed = try await Movie.importClip(from: source, into: store.media)
+        bed.frames = f.frames
+        var speech = bed
+        speech.id = UUID()
+        speech.first = f.frames
+        var draft = Timeline(clips: [bed])
+        draft.audio = [AudioItem(start: 0, lane: 0, clip: speech)]
+        draft.setMixer(f.mixer)
+        let curves = try f.mixer.curves(draft) { _, _ in
+            (0..<f.frames).map { active.contains($0) ? 0.1 : 0 }
+        }
+        let gains = try XCTUnwrap(curves[bed.id])
+        for pair in f.musicGain {
+            XCTAssertEqual(gains[Int(pair[0])], Float(pair[1]), accuracy: 0.00001)
+        }
+        XCTAssertEqual(TrackMix(noise: 80).cleanup([0.001])[0], 0.2, accuracy: 0.0001)
+        XCTAssertEqual(TrackMix(speech: true).cleanup([0.5])[0], 0.5, accuracy: 0.0001)
+        try store.save(draft)
+        XCTAssertEqual(try store.read(), draft)
+        var invalid = f.mixer
+        invalid.tracks[0]?.keys.append(VolumeKey(frame: 50, volume: 25))
+        XCTAssertThrowsError(try invalid.validate())
+        let movie = try await Movie.build(draft, media: store.media)
+        await MainActor.run { XCTAssertNotNil(movie.preview().audioMix) }
+        let bars = try await Waveform.read(movie, frames: f.frames, columns: f.frames)
+        XCTAssertEqual(bars.count, f.frames)
+        guard bars.count == f.frames else { return }
+        XCTAssertLessThan(bars[0], bars[10] * 0.18)
+        XCTAssertEqual(bars[30] / bars[10], 1.86, accuracy: 0.22)
+        XCTAssertEqual(bars[50] / bars[10], 0.48, accuracy: 0.08)
+        let output = store.root.appending(path: "Mixer.mp4")
+        try await movie.export(to: output)
+        let attachment = XCTAttachment(contentsOfFile: output)
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        draft.setMixer(Mixer())
+        XCTAssertEqual(draft.version, 3)
     }
 
     func testRenderedAudio() async throws {

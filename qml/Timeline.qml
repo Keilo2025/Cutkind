@@ -17,9 +17,12 @@ Rectangle {
     property int rulerHeight: 27
     property int snapFrames: snapping ? Math.round(8 / pixels) : 0
     property int captionRows: editor.captions.length ? 1 : 0
+    readonly property int overlayRows: captionRows + adjustments.layers.length
+    readonly property var markers: editor.markers
+    readonly property bool rhythmOpen: beats.visible || adjustments.visible
     readonly property var tracks: editor.tracks
     property var filePlacement: ({})
-    readonly property int rowCount: tracks.length + captionRows
+    readonly property int rowCount: tracks.length + overlayRows
     readonly property bool playheadInside: !!editor.selection.id && editor.position > editor.selection.start
         && editor.position < editor.selection.start + editor.selection.frames
     readonly property int endFrame: Math.max(editor.duration, editor.captions.length
@@ -30,10 +33,11 @@ Rectangle {
     signal addTitle()
     signal captionSelected(string id)
     signal clipSelected()
+    signal browseTransitions(int frames)
     color: "#191622"
 
     function trackAt(row) {
-        return tracks[row - captionRows]?.id ?? -1
+        return tracks[row - overlayRows]?.id ?? -1
     }
     function dropTarget(x, y) {
         const row = Math.floor((y - rulerHeight) / rowHeight)
@@ -53,11 +57,11 @@ Rectangle {
         editor.clearVideoDrop()
     }
     function rowOf(id) {
-        return tracks.findIndex(track => track.id === id) + captionRows
+        return tracks.findIndex(track => track.id === id) + overlayRows
     }
     function revealTrack(id) {
         const row = rowOf(id)
-        if (row < captionRows) return
+        if (row < overlayRows) return
         const top = row * rowHeight
         const bottom = top + rowHeight + rulerHeight
         if (top < scroller.contentY)
@@ -109,7 +113,7 @@ Rectangle {
         return track.number === 1 ? "#a79adf" : "#d19ed1"
     }
     function clipColor(id) {
-        const track = tracks[rowOf(id) - captionRows]
+        const track = tracks[rowOf(id) - overlayRows]
         if (track?.kind === "Audio") return "#24463e"
         if (track?.kind === "Title") return "#63384f"
         return track?.number === 1 ? "#3b315e" : "#463453"
@@ -134,9 +138,26 @@ Rectangle {
         }
         goToFrame(target)
     }
+    function firstMarkerAtOrAfter(frame) {
+        let lo = 0, hi = markers.length
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1
+            if (markers[mid] < frame) lo = mid + 1
+            else hi = mid
+        }
+        return lo
+    }
     function seekAt(x) {
         timeline.forceActiveFocus()
-        editor.seek(Math.round(x / pixels))
+        let frame = Math.round(x / pixels)
+        if (snapFrames && markers.length) {
+            const i = firstMarkerAtOrAfter(frame)
+            const before = markers[i - 1] ?? -Infinity
+            const after = markers[i] ?? Infinity
+            const nearest = frame - before <= after - frame ? before : after
+            if (Math.abs(nearest - frame) <= snapFrames) frame = nearest
+        }
+        editor.seek(frame)
     }
     function secondsLabel(seconds) {
         const s = Math.floor(seconds)
@@ -144,9 +165,96 @@ Rectangle {
         return String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0")
     }
 
-    component EditTool: MenuItem {
+    AdjustmentDialog { id: adjustments }
+    Popup {
+        id: beats
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: 398
+        padding: 20
+        modal: true
+        focus: true
+        onAboutToShow: if (editor.playing) editor.togglePlayback()
+        background: Rectangle { radius: 12; color: "#211b2b"; border.color: "#57415e" }
+        contentItem: ColumnLayout {
+            spacing: 12
+            RowLayout {
+                Label { text: qsTr("Beats & markers"); font.pixelSize: 18; font.weight: Font.DemiBold }
+                Item { Layout.fillWidth: true }
+                Label { text: qsTr("%1 markers").arg(timeline.markers.length); color: "#c4b4ce" }
+            }
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                color: "#c4b4ce"
+                text: qsTr("Add beats from frame %1 to the end of the timeline. Existing markers stay in place.").arg(editor.position)
+            }
+            RowLayout {
+                Label { text: qsTr("BPM") }
+                SpinBox {
+                    id: bpm
+                    objectName: "beatBpm"
+                    from: 30
+                    to: 300
+                    value: 120
+                    editable: true
+                    Layout.fillWidth: true
+                    Accessible.name: qsTr("Beats per minute")
+                }
+                CutButton {
+                    objectName: "addBeats"
+                    text: qsTr("Add beats")
+                    primary: true
+                    toolIcon: "audio"
+                    enabled: timeline.markers.length < 10000
+                    onClicked: { forceActiveFocus(); editor.addBeats(bpm.value); beats.close() }
+                }
+            }
+            RowLayout {
+                CutButton {
+                    objectName: "seekMarker"
+                    text: qsTr("Go to nearest")
+                    Layout.fillWidth: true
+                    enabled: timeline.markers.length > 0
+                    onClicked: { editor.seekMarker(); timeline.revealPlayhead(); beats.close() }
+                }
+                CutButton {
+                    objectName: "splitAtMarker"
+                    text: qsTr("Split at nearest")
+                    toolIcon: "split"
+                    Layout.fillWidth: true
+                    enabled: timeline.markers.length > 0 && (editor.selection.kind === "Video" || editor.selection.kind === "Image")
+                    shortcutHint: qsTr("Split at the closest marker inside the selected picture clip.")
+                    onClicked: { editor.splitAtMarker(); timeline.revealPlayhead(); beats.close() }
+                }
+            }
+            RowLayout {
+                CutButton {
+                    objectName: "clearMarkers"
+                    text: qsTr("Clear markers")
+                    toolIcon: "delete"
+                    enabled: timeline.markers.length > 0
+                    onClicked: { editor.clearMarkers(); beats.close() }
+                }
+                Item { Layout.fillWidth: true }
+                CutButton { objectName: "closeBeats"; text: qsTr("Close"); onClicked: beats.close() }
+            }
+        }
+    }
+
+    component TimelineMenuItem: MenuItem {
+        hoverEnabled: true
+        // Qt Basic uses light for hover/keyboard focus and midlight for a press.
+        palette.light: "#f0b4ca"
+        palette.midlight: "#d998ad"
+        palette.windowText: highlighted || down ? "#20122d" : "#f6eaf6"
+    }
+
+    component EditTool: TimelineMenuItem {
         id: action
         required property string toolIcon
+        // Arrow keys must skip actions hidden for the current clip.
+        enabled: visible
         contentItem: RowLayout {
             spacing: 8
             ToolIcon { name: action.toolIcon; ink: itemLabel.color; opacity: itemLabel.opacity }
@@ -155,9 +263,93 @@ Rectangle {
                 Layout.fillWidth: true
                 text: action.text
                 font: action.font
-                color: action.highlighted ? action.palette.highlightedText : action.palette.text
+                color: action.palette.windowText
                 opacity: action.enabled ? 1 : 0.52
             }
+        }
+    }
+
+    // Keep the menu outside the repeater. A commit replaces the clip delegates.
+    Menu {
+        id: clipMenu
+        objectName: "clipMenu"
+        property int cut
+        readonly property var targetClip: editor.selection
+        readonly property bool canSplit: cut > targetClip.start + targetClip.crossfade
+            && cut < targetClip.start + targetClip.frames - targetClip.outgoingCrossfade
+        width: 258
+        EditTool {
+            objectName: "contextSplit"
+            text: qsTr("Split track here")
+            toolIcon: "split"
+            visible: clipMenu.canSplit
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                editor.seek(clipMenu.cut)
+                editor.split()
+            }
+        }
+        EditTool {
+            objectName: "contextAudio"
+            text: clipMenu.targetClip.matchingAudio ? qsTr("Show extracted audio") : qsTr("Extract audio to audio track")
+            toolIcon: "audio"
+            visible: !!clipMenu.targetClip.hasEmbeddedAudio && !clipMenu.targetClip.missing
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                editor.extractAudio()
+                timeline.revealTrack(editor.selection.track)
+            }
+        }
+        EditTool {
+            objectName: "contextTransition"
+            text: clipMenu.targetClip.crossfade ? qsTr("Change transition…") :
+                  clipMenu.targetClip.nextTransition ? qsTr("Transition to next clip…") : qsTr("Add transition…")
+            toolIcon: "transition"
+            visible: editor.crossfadeLimit > 0 || !!clipMenu.targetClip.nextTransition
+            height: visible ? implicitHeight : 0
+            onTriggered: {
+                if (clipMenu.targetClip.nextTransition)
+                    editor.select(clipMenu.targetClip.nextTransition)
+                const frames = editor.selection.crossfade || Math.min(15, editor.crossfadeLimit)
+                if (editor.selection.kind === "Audio") {
+                    audioMenu.frames = frames
+                    audioMenu.popup(clipMenu.x, clipMenu.y)
+                } else {
+                    timeline.browseTransitions(frames)
+                }
+            }
+        }
+        EditTool {
+            objectName: "contextRemoveTransition"
+            text: qsTr("Remove transition")
+            toolIcon: "transition"
+            visible: !!clipMenu.targetClip.crossfade
+            height: visible ? implicitHeight : 0
+            onTriggered: editor.setCrossfade(0)
+        }
+        MenuSeparator {
+            visible: clipMenu.canSplit || (!!clipMenu.targetClip.hasEmbeddedAudio && !clipMenu.targetClip.missing)
+                     || editor.crossfadeLimit > 0 || !!clipMenu.targetClip.nextTransition
+            height: visible ? implicitHeight : 0
+        }
+        EditTool { objectName: "contextDuplicate"; text: qsTr("Duplicate clip"); toolIcon: "duplicate"; onTriggered: editor.duplicateClip() }
+        EditTool { text: qsTr("Delete clip"); toolIcon: "delete"; onTriggered: editor.remove() }
+    }
+
+    Menu {
+        id: audioMenu
+        property int frames
+        width: 200
+        Instantiator {
+            model: editor.audioTransitions
+            delegate: TimelineMenuItem {
+                required property var modelData
+                objectName: "contextJoin_" + modelData.id
+                text: modelData.name
+                onTriggered: editor.setClipTransition(audioMenu.frames, modelData.id, 0)
+            }
+            onObjectAdded: (index, item) => audioMenu.insertItem(index, item)
+            onObjectRemoved: (index, item) => audioMenu.removeItem(item)
         }
     }
 
@@ -174,8 +366,8 @@ Rectangle {
                 anchors.leftMargin: 15
                 anchors.rightMargin: 12
                 spacing: 8
-                Label { text: "Timeline"; color: "#f6eaf6"; font.pixelSize: 14; font.weight: Font.DemiBold }
-                Item { Layout.preferredWidth: 10 }
+                Label { visible: timeline.width > 1060; text: "Timeline"; color: "#f6eaf6"; font.pixelSize: 14; font.weight: Font.DemiBold }
+                Item { visible: timeline.width > 1060; Layout.preferredWidth: 10 }
                 CutButton { objectName: "splitClip"; text: "Split"; toolIcon: "split"; enabled: !!editor.selection.id; onClicked: editor.split() }
                 CutButton { objectName: "deleteClip"; text: "Delete"; toolIcon: "delete"; shortcutHint: timeline.deleteHint; enabled: !!editor.selection.id; onClicked: editor.remove() }
                 CutButton {
@@ -217,6 +409,31 @@ Rectangle {
                             onTriggered: timeline.addAudioTrack()
                         }
                     }
+                }
+                CutButton {
+                    objectName: "toggleMarker"
+                    enabled: editor.duration > 0 && (selected || timeline.markers.length < 10000)
+                    selected: timeline.markers[timeline.firstMarkerAtOrAfter(editor.position)] === editor.position
+                    toolIcon: selected ? "removeMarker" : "marker"
+                    Accessible.name: selected ? qsTr("Remove marker at playhead") : qsTr("Add marker at playhead")
+                    shortcutHint: Accessible.name
+                    onClicked: editor.toggleMarker()
+                }
+                CutButton {
+                    objectName: "openBeats"
+                    enabled: editor.duration > 0 || timeline.markers.length > 0
+                    text: qsTr("Beats…")
+                    toolIcon: "audio"
+                    shortcutHint: qsTr("Add beats, jump to a marker or split at a marker.")
+                    onClicked: beats.open()
+                }
+                CutButton {
+                    objectName: "openAdjustments"
+                    enabled: editor.duration > 0
+                    text: qsTr("Layers…")
+                    toolIcon: "layers"
+                    shortcutHint: qsTr("Manage adjustment layers")
+                    onClicked: adjustments.showLayer(-1)
                 }
                 Item { Layout.fillWidth: true }
                 CutButton {
@@ -276,10 +493,12 @@ Rectangle {
                     Rectangle {
                         id: header
                         required property int index
-                        readonly property var track: timeline.tracks[index - timeline.captionRows]
+                        readonly property var track: timeline.tracks[index - timeline.overlayRows]
+                        readonly property int layerIndex: index - timeline.captionRows
+                        readonly property bool isLayer: layerIndex >= 0 && index < timeline.overlayRows
                         readonly property bool audio: track?.kind === "Audio"
-                        readonly property bool shown: track ? track.visible : editor.captionsVisible
-                        objectName: track ? "trackHeader" + track.id : "captionHeader"
+                        readonly property bool shown: isLayer || (track ? track.visible : editor.captionsVisible)
+                        objectName: isLayer ? "layerHeader_" + layerIndex : track ? "trackHeader" + track.id : "captionHeader"
                         y: timeline.rulerHeight + index * timeline.rowHeight - scroller.contentY
                         width: timeline.headWidth
                         height: timeline.rowHeight
@@ -291,7 +510,7 @@ Rectangle {
                             height: 16
                             radius: 2
                             anchors.verticalCenter: parent.verticalCenter
-                            color: timeline.trackColor(parent.track)
+                            color: header.isLayer ? "#94d7df" : timeline.trackColor(parent.track)
                         }
                         Label {
                             id: trackName
@@ -300,14 +519,14 @@ Rectangle {
                             anchors.right: visibilityButton.left
                             anchors.rightMargin: 3
                             anchors.verticalCenter: parent.verticalCenter
-                            text: timeline.trackLabel(header.track)
+                            text: header.isLayer ? qsTr("Layer %1").arg(header.layerIndex + 1) : timeline.trackLabel(header.track)
                             font.pixelSize: 12
                             elide: Text.ElideRight
                             color: header.shown ? "#e1d5e7" : "#a79ab3"
                         }
                         CutButton {
                             id: visibilityButton
-                            objectName: header.track ? "trackVisibility" + header.track.id : "captionVisibility"
+                            objectName: header.isLayer ? "layerTools_" + header.layerIndex : header.track ? "trackVisibility" + header.track.id : "captionVisibility"
                             anchors.right: parent.right
                             anchors.rightMargin: 6
                             anchors.verticalCenter: parent.verticalCenter
@@ -317,14 +536,16 @@ Rectangle {
                             rightPadding: 0
                             quiet: true
                             selected: !header.shown
-                            toolIcon: header.audio ? (header.shown ? "speaker" : "speakerOff")
+                            toolIcon: header.isLayer ? "tools" : header.audio ? (header.shown ? "speaker" : "speakerOff")
                                                    : (header.shown ? "eye" : "eyeOff")
-                            Accessible.name: header.audio
+                            Accessible.name: header.isLayer ? qsTr("Edit layer %1").arg(header.layerIndex + 1) : header.audio
                                 ? (header.shown ? qsTr("Mute %1") : qsTr("Unmute %1")).arg(trackName.text)
                                 : (header.shown ? qsTr("Hide %1") : qsTr("Show %1")).arg(trackName.text)
                             shortcutHint: Accessible.name
                             onClicked: {
-                                if (header.track)
+                                if (header.isLayer)
+                                    adjustments.showLayer(header.layerIndex)
+                                else if (header.track)
                                     editor.setTrackVisible(header.track.id, !header.shown)
                                 else
                                     editor.setCaptionsVisible(!header.shown)
@@ -387,6 +608,37 @@ Rectangle {
                         color: "#221c2d"
                         z: 6
                         Scrubber {}
+                        // Keep one viewport-sized surface even for 10,000 beat markers.
+                        Canvas {
+                            id: markerStrip
+                            objectName: "markerStrip"
+                            x: scroller.contentX
+                            y: ruler.height - height
+                            width: scroller.width
+                            height: 7
+                            onXChanged: requestPaint()
+                            Connections {
+                                target: timeline
+                                function onPixelsChanged() { markerStrip.requestPaint() }
+                                function onMarkersChanged() { markerStrip.requestPaint() }
+                            }
+                            onPaint: {
+                                const c = getContext("2d")
+                                c.reset()
+                                c.fillStyle = "#f1c477"
+                                c.beginPath()
+                                const first = timeline.firstMarkerAtOrAfter((x - 4) / timeline.pixels)
+                                for (let i = first; i < timeline.markers.length; ++i) {
+                                    const at = Math.round(timeline.markers[i] * timeline.pixels - x)
+                                    if (at > width + 4) break
+                                    c.moveTo(at - 4, 0)
+                                    c.lineTo(at + 4, 0)
+                                    c.lineTo(at, height)
+                                    c.closePath()
+                                }
+                                c.fill()
+                            }
+                        }
                     }
                     Repeater {
                         model: Math.ceil(scroller.width / (sequence.tickSeconds * 30 * timeline.pixels)) + 2
@@ -418,6 +670,9 @@ Rectangle {
                             property int dy: 0
                             property int action: 0
                             property bool activeClip: editor.selection.id === modelData.id
+                            readonly property bool audio: modelData.kind === "Audio"
+                            property int dragVolume: 100
+                            readonly property int volume: action === 3 ? dragVolume : modelData.volume
                             readonly property real mixWidth: modelData.crossfade * timeline.pixels
                             x: modelData.start * timeline.pixels + (action === 2 ? 0 : dx)
                             y: timeline.rulerHeight + (row + dy) * timeline.rowHeight + 4
@@ -425,7 +680,7 @@ Rectangle {
                             height: timeline.rowHeight - 8
                             // The incoming clip owns the shared frames, even after moving or splitting.
                             z: pointer.pressed ? 3 : 1 + modelData.start / Math.max(1, editor.duration)
-                            opacity: timeline.tracks[row - timeline.captionRows]?.visible === false ? 0.5 : 1
+                            opacity: timeline.tracks[row - timeline.overlayRows]?.visible === false ? 0.5 : 1
                             radius: 4
                             color: modelData.missing ? "#63343b" : timeline.clipColor(modelData.track)
                             border.color: activeClip ? "#f8bad2" : "#675371"
@@ -485,6 +740,7 @@ Rectangle {
                                 anchors.right: parent.right
                                 anchors.rightMargin: indicator.visible ? 27 : 8
                                 anchors.verticalCenter: parent.verticalCenter
+                                anchors.verticalCenterOffset: block.audio ? (10 - block.height / 2) : 0
                                 text: block.modelData.speed === 100 ? block.modelData.name
                                     : (block.modelData.speed / 100) + "×  " + block.modelData.name
                                 font.pixelSize: 11
@@ -497,8 +753,20 @@ Rectangle {
                                 anchors.right: parent.right
                                 anchors.rightMargin: 9
                                 anchors.verticalCenter: parent.verticalCenter
+                                anchors.verticalCenterOffset: block.audio ? (10 - block.height / 2) : 0
                                 ink: "#ffd0e0"
                                 name: "effects"
+                            }
+                            Rectangle {
+                                id: volumeLine
+                                objectName: "volumeLine-" + block.modelData.id
+                                visible: block.audio
+                                x: block.width > 18 ? 7 : 2
+                                width: Math.max(1, block.width - 2 * x)
+                                height: 2
+                                y: Math.round(block.height - 5 - (block.height - 21) * block.volume / editor.maxClipVolume)
+                                radius: 1
+                                color: pointer.onVolume || block.action === 3 ? "#ffffff" : "#8fe3ca"
                             }
                             Rectangle {
                                 visible: block.activeClip && block.width > 20
@@ -518,25 +786,40 @@ Rectangle {
                                 preventStealing: true
                                 hoverEnabled: true
                                 property point origin
-                                ToolTip.visible: containsMouse && !pressed && mouseX < block.mixWidth
+                                readonly property bool trimEdge: width > 18 && (mouseX < 7 || mouseX > width - 7)
+                                readonly property bool onVolume: block.audio && !trimEdge && containsMouse
+                                    && Math.abs(mouseY - (volumeLine.y + volumeLine.height / 2)) <= 5
+                                ToolTip.visible: containsMouse && !pressed && !onVolume && mouseX < block.mixWidth
                                 ToolTip.text: qsTr("%1 · %2 frames").arg(block.modelData.kind === "Audio"
                                     ? qsTr("Audio crossfade · %1").arg(block.modelData.mixName) : block.modelData.mixName).arg(block.modelData.crossfade)
-                                cursorShape: block.width > 18 && (mouseX < 7 || mouseX > width - 7)
-                                    ? Qt.SizeHorCursor : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                cursorShape: block.action === 3 || (!pressed && onVolume) ? Qt.SizeVerCursor
+                                    : trimEdge ? Qt.SizeHorCursor : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                ToolTip {
+                                    visible: block.action === 3 || (!pointer.pressed && pointer.onVolume)
+                                    x: pointer.mouseX - width / 2
+                                    y: -height - 4
+                                    text: qsTr("Volume %1%").arg(block.volume)
+                                }
                                 onPressed: mouse => {
                                     timeline.forceActiveFocus()
                                     origin = mapToItem(sequence, mouse.x, mouse.y)
                                     block.action = width > 18 && mouse.x < 7 ? 1
-                                                 : width > 18 && mouse.x > width - 7 ? 2 : 0
+                                                 : width > 18 && mouse.x > width - 7 ? 2 : onVolume ? 3 : 0
+                                    block.dragVolume = block.modelData.volume
                                     editor.select(block.modelData.id)
                                     timeline.clipSelected()
                                 }
                                 onPositionChanged: mouse => {
                                     if (!pressed) return
                                     const point = mapToItem(sequence, mouse.x, mouse.y)
+                                    if (block.action === 3) {
+                                        const volume = block.modelData.volume - Math.round((point.y - origin.y) * 2)
+                                        block.dragVolume = Math.min(editor.maxClipVolume, Math.max(0, volume))
+                                        return
+                                    }
                                     block.dx = Math.round(point.x - origin.x)
                                     if (!block.action)
-                                        block.dy = Math.max(timeline.captionRows - block.row,
+                                        block.dy = Math.max(timeline.overlayRows - block.row,
                                             Math.min(timeline.rowCount - 1 - block.row, Math.round((point.y - origin.y) / timeline.rowHeight)))
                                 }
                                 onReleased: {
@@ -546,13 +829,61 @@ Rectangle {
                                     const clip = block.modelData
                                     block.dx = 0
                                     block.dy = 0
-                                    if (action && delta)
+                                    block.action = 0
+                                    if (action === 3)
+                                        editor.setClipVolume(clip.id, block.dragVolume)
+                                    else if (action && delta)
                                         editor.trimClip(clip.id, delta, action === 1, timeline.snapFrames)
                                     else if (delta || dy)
                                         editor.moveClip(clip.id, clip.start + delta, timeline.trackAt(block.row + dy), timeline.snapFrames)
                                 }
-                                onCanceled: { block.dx = 0; block.dy = 0 }
+                                onCanceled: { block.dx = 0; block.dy = 0; block.action = 0 }
                             }
+                            MouseArea {
+                                anchors.fill: parent
+                                acceptedButtons: Qt.RightButton
+                                onClicked: mouse => {
+                                    timeline.forceActiveFocus()
+                                    editor.select(block.modelData.id)
+                                    timeline.clipSelected()
+                                    const point = mapToItem(timeline, mouse.x, mouse.y)
+                                    clipMenu.cut = block.modelData.start + Math.round(mouse.x / timeline.pixels)
+                                    clipMenu.popup(point.x, point.y)
+                                }
+                            }
+                        }
+                    }
+                    Repeater {
+                        model: adjustments.layers
+                        delegate: Button {
+                            id: layerBar
+                            required property var modelData
+                            required property int index
+                            objectName: "adjustmentBlock_" + index
+                            x: modelData.start * timeline.pixels
+                            y: timeline.rulerHeight + (timeline.captionRows + index) * timeline.rowHeight + 4
+                            width: Math.max(6, (modelData.end - modelData.start) * timeline.pixels - 1)
+                            height: timeline.rowHeight - 8
+                            z: 1
+                            clip: true
+                            hoverEnabled: true
+                            text: qsTr("%1  ·  %2%").arg(adjustments.effects.find(entry => entry.id === layerBar.modelData.id)?.name ?? "")
+                                .arg(modelData.amount)
+                            ToolTip.visible: hovered
+                            ToolTip.text: qsTr("%1  ·  %2–%3 fr").arg(text).arg(modelData.start).arg(modelData.end)
+                            background: Rectangle {
+                                color: layerBar.hovered ? "#2c5962" : "#23424c"
+                                border.color: layerBar.visualFocus || layerBar.hovered ? "#94d7df" : "#457982"
+                                radius: 4
+                            }
+                            contentItem: Label {
+                                text: layerBar.text
+                                font.pixelSize: 12
+                                color: "#ceeff4"
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                            }
+                            onClicked: adjustments.showLayer(index)
                         }
                     }
                     Repeater {

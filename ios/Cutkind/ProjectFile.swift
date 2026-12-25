@@ -34,7 +34,7 @@ struct ProjectFile {
             try writeSize(UInt64(json.count), to: output)
             try output.write(contentsOf: json)
             var stored = Set<String>()
-            for clip in draft.clips where stored.insert(clip.file).inserted {
+            for clip in draft.allClips where stored.insert(clip.file).inserted {
                 let input = try FileHandle(forReadingFrom: media.appending(path: clip.file))
                 defer { try? input.close() }
                 let size = try input.seekToEnd()
@@ -87,12 +87,8 @@ struct ProjectFile {
         // entries can still refer to the original media, even on the same device.
         var imported: [String: String] = [:]
         do {
-            for index in draft.clips.indices {
-                let source = draft.clips[index].file
-                if let name = imported[source] {
-                    draft.clips[index].file = name
-                    continue
-                }
+            for clip in draft.allClips where imported[clip.file] == nil {
+                let source = clip.file
                 let size = try readSize(from: input)
                 let ext = (source as NSString).pathExtension
                 let name = UUID().uuidString + (ext.isEmpty ? "" : "." + ext)
@@ -102,7 +98,13 @@ struct ProjectFile {
                 let output = try FileHandle(forWritingTo: target)
                 defer { try? output.close() }
                 try copy(size, from: input, to: output)
-                draft.clips[index].file = name
+            }
+            for index in draft.clips.indices {
+                draft.clips[index].file = imported[draft.clips[index].file]!
+            }
+            if var items = draft.audio {
+                for index in items.indices { items[index].clip.file = imported[items[index].clip.file]! }
+                draft.audio = items
             }
             guard try input.read(upToCount: 1) == nil else { throw invalid }
             return draft

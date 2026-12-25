@@ -57,6 +57,9 @@ ffmpeg -v error -y -i "$out/bed.wav" -i "$out/still.png" -map 0:a -map 1:v \
 
 ffmpeg -v error -y -f lavfi -i 'color=blue:s=320x400:r=30:d=1,drawbox=x=40:y=0:w=240:h=ih:color=red:t=fill' \
     -i "$out/bed.wav" -t 1 -c:v libx264 -pix_fmt yuv420p -c:a aac "$out/four-five.mp4"
+cp "$(dirname "$0")/../shared/fixtures/clip-menu.json" "$out/"
+cp "$(dirname "$0")/../shared/fixtures/volume-line.json" "$out/"
+"$app" --ui-test "$out" clip-menu
 "$app" --ui-test "$out" clip-framing
 ffmpeg -v error -y -i "$out/filled.mp4" -vf 'scale=9:16:flags=neighbor' -frames:v 1 \
     -pix_fmt rgb24 -f rawvideo "$out/filled.rgb"
@@ -70,7 +73,13 @@ ffmpeg -v error -y -i "$out/panned.mp4" -vf 'format=rgb24,scale=32:18:flags=neig
 "$app" --ui-test "$out" file-drop 2>&1 | tee "$out/file-drop.log"
 "$app" --ui-test "$out" track-visibility
 "$app" --ui-test "$out" media-drag 2>&1 | tee "$out/media-drag.log"
+ffmpeg -v error -y -f lavfi -i 'color=c=red:s=320x568:r=30:d=2' \
+    -f lavfi -i 'sine=frequency=500:sample_rate=48000:duration=2' -ac 2 \
+    -c:v libx264 -pix_fmt yuv420p -c:a aac "$out/volume-source.mp4"
 "$app" --ui-test "$out" split-audio 2>&1 | tee "$out/split-audio.log"
+for name in volume-source volume; do
+    ffmpeg -v error -y -i "$out/$name.mp4" -vn -ac 1 -ar 48000 -f f32le "$out/$name.pcm"
+done
 ffprobe -v error -show_streams -show_format -of json "$out/split.mp4" > "$out/split.json"
 for format in mp4 wav; do
     ffmpeg -v error -y -i "$out/split.$format" -vn -ac 1 -ar 16000 -f f32le "$out/split.$format.pcm"
@@ -109,6 +118,14 @@ import pathlib
 import sys
 
 folder = pathlib.Path(sys.argv[1])
+assert json.loads((folder / "volume.cutkind").read_text())["version"] == 16
+assert json.loads((folder / "split.cutkind").read_text())["version"] < 16
+def middle_rms(name):
+    samples = array.array("f", (folder / f"{name}.pcm").read_bytes())[24000:72000]
+    return math.sqrt(sum(x * x for x in samples) / len(samples))
+gain = middle_rms("volume") / middle_rms("volume-source")
+assert abs(gain - 4) < 0.12, f"Expected 400% clip gain, measured {gain:.3f}x"
+print(f"400% clip volume delivered {gain:.3f}x RMS in MP4.")
 filled = (folder / "filled.rgb").read_bytes()
 assert len(filled) == 9 * 16 * 3 and min(filled[::3]) > 200, "Fill left bars or uncropped sides in the export"
 zoomed = (folder / "zoomed.rgb").read_bytes()

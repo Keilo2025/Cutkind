@@ -13,9 +13,12 @@ Rectangle {
     required property Action importAction
     required property Action exportAction
     property string selectedId: ""
+    property bool inlineEdited: false
     color: "#211b2b"
 
     readonly property bool choosingModel: modelDialog.visible
+    readonly property bool formatting: formatDialog.visible
+    CaptionFormatDialog { id: formatDialog }
     function chooseModel() {
         host.selectFile(modelDialog)
     }
@@ -26,16 +29,46 @@ Rectangle {
     }
 
     function showCue(cue, seek) {
-        selectedId = cue ? cue.id : ""
-        if (!cue)
+        inlineEdited = false
+        if (!cue) {
+            selectedId = ""
             return
+        }
         captionText.text = cue.text
         start.text = String(cue.start)
         end.text = String(cue.end)
+        selectedId = cue.id
         if (seek) {
             panel.forceActiveFocus()
             editor.seek(cue.start)
         }
+    }
+
+    function commitCue() {
+        return start.acceptableInput && end.acceptableInput
+                && editor.editCaption(selectedId, Number(start.text), Number(end.text), captionText.text)
+    }
+
+    function applyCue() {
+        if (!commitCue())
+            return
+        panel.forceActiveFocus()
+        editor.seek(Number(start.text))
+    }
+
+    function activateRow(cue, editText) {
+        if (!cue)
+            return
+        if (selectedId !== cue.id) {
+            if (selectedId && inlineEdited && !commitCue()) {
+                captionText.forceActiveFocus()
+                return
+            }
+            showCue(cue, false)
+        }
+        if (!editText)
+            panel.forceActiveFocus()
+        editor.seek(cue.start)
     }
 
     function selectCue(cueId, seek) {
@@ -52,7 +85,8 @@ Rectangle {
     Connections {
         target: editor
         function onChanged() {
-            if (panel.selectedId)
+            // Applying a track style must not discard an uncommitted cue edit.
+            if (panel.selectedId && !panel.formatting)
                 panel.selectCue(panel.selectedId, false)
         }
     }
@@ -132,30 +166,58 @@ Rectangle {
             Layout.fillWidth: true
             CutButton {
                 objectName: "importSrt"
+                leftPadding: 5
+                rightPadding: 5
                 text: "Import SRT"
                 action: panel.importAction
             }
             CutButton {
                 objectName: "exportSrt"
+                leftPadding: 5
+                rightPadding: 5
                 text: "Export SRT"
                 action: panel.exportAction
+            }
+            CutButton {
+                objectName: "formatCaptions"
+                text: "Format…"
+                leftPadding: 5
+                rightPadding: 5
+                Layout.fillWidth: true
+                Accessible.name: "Format all captions"
+                onClicked: formatDialog.open()
             }
         }
 
         RowLayout {
             Layout.fillWidth: true
             spacing: 4
-            ComboBox {
+            CutComboBox {
                 objectName: "captionStyle"
-                Layout.preferredWidth: 105
+                Layout.fillWidth: true
+                Layout.preferredWidth: 80
                 model: ["Clean", "Punch"]
                 currentIndex: editor.captionStyle
                 onActivated: index => editor.setCaptionStyle(index)
                 Accessible.name: "Caption style"
             }
+            CutComboBox {
+                objectName: "captionAnimation"
+                Layout.fillWidth: true
+                Layout.preferredWidth: 78
+                model: ["Auto", "None", "Fade", "Pop"]
+                currentIndex: Math.max(0, model.indexOf(editor.captionAnimation))
+                onActivated: index => editor.setCaptionAnimation(model[index])
+                Accessible.name: qsTr("Caption animation")
+                ToolTip.visible: hovered
+                ToolTip.text: qsTr("Animation for all captions. Auto follows the caption style.")
+            }
             CheckBox {
                 objectName: "burnCaptions"
-                text: "Show on video"
+                text: qsTr("Show")
+                Accessible.name: qsTr("Show on video")
+                ToolTip.visible: hovered
+                ToolTip.text: Accessible.description
                 checked: editor.captionsVisible
                 onClicked: editor.setCaptionsVisible(checked)
                 Accessible.description: "Show captions in preview and burn them into video exports"
@@ -173,33 +235,39 @@ Rectangle {
 
         ListView {
             id: cueList
+            objectName: "captionList"
             Layout.fillHeight: true
             Layout.fillWidth: true
             Layout.minimumHeight: visible ? 42 : 0
-            model: editor.captions
-            visible: model.length > 0
+            readonly property var cues: editor.captions
+            // Keep the next field alive when committing a correction in the previous row.
+            model: cues.length
+            visible: count > 0
             spacing: 3
             clip: true
             ScrollBar.vertical: ScrollBar {}
             delegate: Rectangle {
                 id: cueButton
-                required property var modelData
                 required property int index
+                readonly property var cue: cueList.cues[index]
+                readonly property bool selected: !!cue && panel.selectedId === cue.id
                 objectName: "captionCue" + index
                 width: cueList.width
-                height: 33
+                height: line.activeFocus ? Math.max(33, line.contentHeight + 14) : 33
                 radius: 4
                 activeFocusOnTab: true
-                color: panel.selectedId === modelData.id ? "#503854" : pointer.containsMouse ? "#3a3145" : "#292335"
-                border.width: activeFocus ? 1 : 0
+                color: selected ? "#503854" : hover.hovered ? "#3a3145" : "#292335"
+                border.width: activeFocus || line.activeFocus ? 1 : 0
                 border.color: "#f0b4ca"
-                Accessible.role: Accessible.Button
-                Accessible.name: panel.host.timecode(modelData.start) + " " + modelData.text
-                Accessible.onPressAction: panel.showCue(cueButton.modelData, true)
+                HoverHandler { id: hover }
                 Shortcut {
                     sequence: panel.editCaptionSequence
                     enabled: cueButton.activeFocus && cueButton.visible
-                    onActivated: panel.showCue(cueButton.modelData, true)
+                    onActivated: line.forceActiveFocus()
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: panel.activateRow(cueButton.cue, false)
                 }
                 RowLayout {
                     anchors.fill: parent
@@ -207,25 +275,83 @@ Rectangle {
                     anchors.rightMargin: 9
                     spacing: 7
                     Label {
-                        text: panel.host.timecode(cueButton.modelData.start)
+                        id: timestamp
+                        objectName: "captionTime" + cueButton.index
+                        text: panel.host.timecode(cueButton.cue?.start ?? 0)
                         font.family: "Menlo"
                         font.pixelSize: 10
                         color: panel.host.rose
+                        Accessible.role: Accessible.Button
+                        Accessible.name: qsTr("Select caption at %1").arg(text)
+                        Accessible.onPressAction: panel.activateRow(cueButton.cue, false)
                     }
-                    Label {
+                    Item {
                         Layout.fillWidth: true
-                        text: cueButton.modelData.text
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        color: panel.host.ink
-                        font.pixelSize: 12
+                        Layout.fillHeight: true
+                        Label {
+                            anchors.fill: parent
+                            visible: !line.activeFocus
+                            text: line.text
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            maximumLineCount: 1
+                            verticalAlignment: Text.AlignVCenter
+                            color: line.color
+                            font: line.font
+                            Accessible.ignored: true
+                        }
+                        TextEdit {
+                            id: line
+                            objectName: "captionLine" + cueButton.index
+                            anchors.fill: parent
+                            opacity: activeFocus ? 1 : 0
+                            text: cueButton.selected ? captionText.text : cueButton.cue?.text ?? ""
+                            textFormat: TextEdit.PlainText
+                            verticalAlignment: TextEdit.AlignVCenter
+                            wrapMode: TextEdit.Wrap
+                            font.pixelSize: 12
+                            color: panel.host.ink
+                            selectionColor: panel.host.rose
+                            selectedTextColor: "#20122d"
+                            selectByMouse: true
+                            Accessible.name: qsTr("Caption at %1").arg(timestamp.text)
+                            HoverHandler { cursorShape: Qt.IBeamCursor }
+                            function revealCursor() {
+                                if (!activeFocus)
+                                    return
+                                const top = mapToItem(cueList, 0, cursorRectangle.y).y
+                                const bottom = top + cursorRectangle.height
+                                if (top < 0)
+                                    cueList.contentY += top - 3
+                                else if (bottom > cueList.height)
+                                    cueList.contentY += bottom - cueList.height + 3
+                            }
+                            onCursorRectangleChanged: if (activeFocus) Qt.callLater(revealCursor)
+                            onActiveFocusChanged: {
+                                if (!activeFocus || !cueButton.cue)
+                                    return
+                                panel.activateRow(cueButton.cue, true)
+                                cueList.positionViewAtIndex(cueButton.index, ListView.Contain)
+                                Qt.callLater(revealCursor)
+                            }
+                            onTextChanged: {
+                                if (activeFocus && cueButton.selected && text !== captionText.text) {
+                                    captionText.text = text
+                                    panel.inlineEdited = true
+                                }
+                            }
+                            Keys.onPressed: event => {
+                                if (event.key === Qt.Key_Escape) {
+                                    panel.showCue(cueButton.cue, true)
+                                    event.accepted = true
+                                } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                                           && !(event.modifiers & Qt.ShiftModifier)) {
+                                    panel.applyCue()
+                                    event.accepted = true
+                                }
+                            }
+                        }
                     }
-                }
-                MouseArea {
-                    id: pointer
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    onClicked: panel.showCue(cueButton.modelData, true)
                 }
             }
         }
@@ -292,10 +418,7 @@ Rectangle {
                     text: "Apply"
                     toolIcon: "check"
                     enabled: start.acceptableInput && end.acceptableInput
-                    onClicked: {
-                        if (editor.editCaption(panel.selectedId, Number(start.text), Number(end.text), captionText.text))
-                            editor.seek(Number(start.text))
-                    }
+                    onClicked: panel.applyCue()
                 }
             }
         }

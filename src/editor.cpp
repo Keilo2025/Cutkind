@@ -227,7 +227,7 @@ QVariantMap Editor::describe(const Clip &clip) const
             {"fadeOut", clip.effects.fadeOut}, {"fadeAudio", clip.effects.fadeAudio},
             {"transition", int(clip.effects.transition)}, {"fill", clip.effects.fill},
             {"brightness", adjustments.brightness}, {"contrast", adjustments.contrast},
-            {"saturation", adjustments.saturation},
+            {"saturation", adjustments.saturation}, {"graded", clip.effects.grade != Grade{}},
             {"missing", missing}, {"thumbnail", !missing && images_->thumbnails.contains(key)
                 ? QStringLiteral("image://cutkind/") + key : QString{}}};
 }
@@ -252,7 +252,30 @@ QVariantMap Editor::selection() const
     if (!clip)
         return {};
     auto result = describe(*clip);
+    result.insert("titleStyle", clip->titleStyle);
+    result.insert("hasTiming", clip->timing.active());
+    if (project_.clipKind(*clip) == Kind::Video) {
+        const auto timing = timingFor(*clip);
+        result.insert("speedKeys", timing.json()["keys"].toVariant());
+        result.insert("sourceLength", timing.length);
+        result.insert("freezeAt", timing.freezeAt);
+        result.insert("freezeFrames", timing.freezeFrames);
+    }
     result.insert("trackVisible", project_.trackVisible(clip->track));
+    if (project_.clipKind(*clip) == Kind::Video && project_.assets.at(clip->asset).hasEmbeddedAudio) {
+        result.insert("hasEmbeddedAudio", true);
+        if (const auto sound = matchingAudio(*clip))
+            result.insert("matchingAudio", sound->id);
+    }
+    if (clip->asset >= 0 && !project_.crossfadeLimit(*clip)) {
+        for (const auto &next : project_.clips) {
+            if (next.track == clip->track && next.start > clip->start
+                && next.start + next.crossfade == clip->end() && project_.crossfadeLimit(next)) {
+                result.insert("nextTransition", next.id);
+                break;
+            }
+        }
+    }
     QVariantList stack;
     for (const auto &effect : clip->effects.stack) {
         auto entry = describeEffect(*effectSpec(effect.id));
@@ -695,25 +718,78 @@ bool Editor::insertClip(Project next, Clip clip, bool fromMedia, const QString &
     }
     next.clips.append(clip);
     // Pasting a timeline selection should only reproduce the selected stream.
-    if (fromMedia && clip.stream == ClipStream::VideoOnly) {
-        Clip audio = clip;
-        audio.id = newId();
-        audio.stream = ClipStream::AudioOnly;
-        audio.track = next.availableAudioTrack(clip.start, clip.frames);
-        if (audio.track < 0 || (!next.hasTrack(audio.track) && !next.addTrack(Kind::Audio))) {
-            setStatus(tr("No audio track is free here and this project has reached the track limit."));
-            return false;
-        }
-        if (!next.canPlace(audio)) {
-            setStatus(placementError);
-            return false;
-        }
-        next.clips.append(audio);
-    }
+    if (fromMedia && clip.stream == ClipStream::VideoOnly && !appendAudio(next, clip))
+        return false;
     selectionId_ = clip.id;
     position_ = clip.start;
     commit(std::move(next));
     return true;
+}
+
+// A video split or trim can leave one longer sound clip (or several shorter
+// ones). Match overlapping source time, not just the filename or clip length.
+const Clip *Editor::matchingAudio(const Clip &video) const
+{
+    if (video.stream == ClipStream::VideoOnly) {
+        for (const auto &sound : project_.clips) {
+            if (sound.stream == ClipStream::AudioOnly && sound.asset == video.asset
+                && sound.timing == video.timing && sound.effects.speed == video.effects.speed
+                && sound.in - sound.start == video.in - video.start
+                && sound.start < video.end() && video.start < sound.end())
+                return &sound;
+        }
+    }
+    return nullptr;
+}
+
+bool Editor::appendAudio(Project &next, const Clip &video)
+{
+    const int track = next.availableAudioTrack(video.start, video.frames);
+    if (track < 0 || (!next.hasTrack(track) && !next.addTrack(Kind::Audio))) {
+        setStatus(tr("No audio track is free here and this project has reached the track limit."));
+        return false;
+    }
+    Clip audio{newId(), video.asset, track, video.start, video.in, video.frames, video.volume};
+    audio.stream = ClipStream::AudioOnly;
+    audio.effects.speed = video.effects.speed;
+    audio.timing = video.timing;
+    audio.effects.fadeIn = video.effects.audioIn(false);
+    audio.effects.fadeOut = video.effects.audioOut(false);
+    for (const auto &effect : video.effects.stack) {
+        if (effectSpec(effect.id)->audioService)
+            audio.effects.stack.append(effect);
+    }
+    if (!next.canPlace(audio)) {
+        setStatus(tr("The sound cannot be placed on this audio track."));
+        return false;
+    }
+    next.clips.append(audio);
+    return true;
+}
+
+void Editor::extractAudio()
+{
+    const auto video = findClip(selectionId_);
+    if (!video || project_.clipKind(*video) != Kind::Video || !project_.assets.at(video->asset).hasEmbeddedAudio)
+        return;
+    if (const auto sound = matchingAudio(*video)) {
+        select(sound->id);
+        return;
+    }
+    if (!QFileInfo(project_.assets.at(video->asset).path).isReadable()) {
+        setStatus(tr("Relink this video before extracting audio."));
+        return;
+    }
+    auto next = project_;
+    if (!appendAudio(next, *video))
+        return;
+    auto picture = std::ranges::find(next.clips, selectionId_, &Clip::id);
+    picture->stream = ClipStream::VideoOnly;
+    picture->effects.fadeAudio = false;
+    picture->effects.soundIn = picture->effects.soundOut = 0;
+    picture->effects.stack.removeIf([](const Effect &effect) { return effectSpec(effect.id)->audioService; });
+    selectionId_ = next.clips.last().id;
+    commit(std::move(next));
 }
 
 bool Editor::addTrack(Kind kind)
@@ -727,11 +803,103 @@ bool Editor::addTrack(Kind kind)
     return true;
 }
 
+QVariantMap Editor::mixer() const
+{
+    auto data = project_.mixer.json().toVariantMap();
+    auto routes = data.value("tracks").toMap();
+    for (const auto &clip : project_.clips) {
+        const QString id = QString::number(clip.track);
+        if (clip.supportsAudio(project_.clipKind(clip)) && !routes.contains(id))
+            routes.insert(id, TrackMix{}.json().toVariantMap());
+    }
+    data.insert("tracks", routes);
+    return data;
+}
+
+bool Editor::applyMixer(const QVariantMap &settings)
+{
+    auto next = project_;
+    if (!next.mixer.read(QJsonObject::fromVariantMap(settings), next)) {
+        setStatus(tr("Check the mixer values and keyframe positions."));
+        return false;
+    }
+    if (next.mixer != project_.mixer)
+        commit(std::move(next));
+    return true;
+}
+
 void Editor::setTrackVisible(int id, bool visible)
 {
     auto next = project_;
     if (next.setTrackVisible(id, visible))
         commit(std::move(next));
+}
+
+QVariantMap Editor::graphicAtPlayhead() const
+{
+    Graphic item;
+    item.start = position_;
+    int limit = duration();
+    for (const auto &graphic : project_.graphics) {
+        if (graphic.end() <= position_)
+            continue;
+        if (graphic.start <= position_)
+            return graphic.json().toVariantMap();
+        limit = graphic.start;
+        break;
+    }
+    item.frames = std::min(item.frames, limit - position_);
+    return item.json().toVariantMap();
+}
+
+QVariantMap Editor::graphicPose(const QVariantMap &value, int local) const
+{
+    Graphic item;
+    auto data = QJsonObject::fromVariantMap(value);
+    data["text"] = "Preview";
+    return item.read(data) ? item.at(local).json().toVariantMap() : QVariantMap{};
+}
+
+QString Editor::graphicPreview(const QVariantMap &value, int local) const
+{
+    auto data = QJsonObject::fromVariantMap(value);
+    if (data["text"].toString().trimmed().isEmpty())
+        data["text"] = data["style"].toString();
+    Graphic item;
+    if (!item.read(data))
+        return {};
+    auto image = item.render(vertical() ? QSize(360, 640) : QSize(640, 360), local);
+    const QMutexLocker lock(&images_->mutex);
+    images_->graphic = std::move(image);
+    return "image://cutkind/graphic/" + newId();
+}
+
+bool Editor::editGraphic(int original, const QVariantMap &value, int local)
+{
+    Project next = project_;
+    int limit = duration();
+    if (original >= 0) {
+        const auto entry = std::ranges::find(next.graphics, original, &Graphic::start);
+        if (entry == next.graphics.end())
+            return false;
+        limit = std::max(limit, entry->end());
+        next.graphics.erase(entry);
+    }
+    if (!value.isEmpty()) {
+        Graphic item;
+        if (!item.read(QJsonObject::fromVariantMap(value)) || item.end() > limit
+            || std::ranges::any_of(next.graphics, [&](const Graphic &other) {
+                return other.start < item.end() && item.start < other.end();
+            }))
+            return false;
+        position_ = item.start + std::clamp(local, 0, item.frames - 1);
+        next.graphics.insert(std::ranges::lower_bound(next.graphics, item.start, {}, &Graphic::start), item);
+    }
+    if (next.graphics != project_.graphics)
+        commit(std::move(next));
+    else
+        seek(position_);
+    return true;
 }
 
 void Editor::addTitle()
@@ -819,6 +987,12 @@ int Editor::snap(int frame, const Clip &clip, int tolerance, bool checkEnd) cons
     };
     consider(0);
     consider(position_);
+    const int limit = duration();
+    for (int marker : project_.rhythm.markers) {
+        if (marker >= limit)
+            break;
+        consider(marker);
+    }
     for (const auto &other : project_.clips) {
         if (other.id != clip.id) {
             consider(other.start);
@@ -826,6 +1000,16 @@ int Editor::snap(int frame, const Clip &clip, int tolerance, bool checkEnd) cons
         }
     }
     return result;
+}
+
+void Editor::setClipVolume(const QString &id, int volume)
+{
+    const auto existing = findClip(id);
+    if (!existing || !existing->supportsAudio(project_.clipKind(*existing)))
+        return;
+    auto clip = *existing;
+    clip.volume = std::clamp(volume, 0, Clip::maxVolume);
+    replaceClip(clip);
 }
 
 void Editor::moveClip(const QString &id, int start, int track, int snapFrames)
@@ -962,7 +1146,7 @@ void Editor::setClipSpeed(int speed)
 {
     const auto selected = findClip(selectionId_);
     if (!selected || selected->asset < 0 || project_.assets.at(selected->asset).kind == Kind::Image
-        || speed < 25 || speed > 400 || speed == selected->effects.speed)
+        || selected->timing.active() || speed < 25 || speed > 400 || speed == selected->effects.speed)
         return;
     auto clip = *selected;
     const auto retime = [previous = clip.effects.speed, speed](int frame) {
@@ -1175,6 +1359,71 @@ void Editor::setClipFades(int fadeIn, int fadeOut, int transition, bool fadeAudi
     if (fadeAudio)
         clip.effects.soundIn = clip.effects.soundOut = 0;
     replaceClip(clip);
+}
+
+QVariantMap Editor::beginGrade()
+{
+    const auto selected = findClip(selectionId_);
+    if (!selected || selected->asset < 0 || project_.trackKind(selected->track) != Kind::Video)
+        return {};
+    stopPlayback();
+    gradingId_ = selectionId_;
+    const auto &grade = selected->effects.grade;
+    gradingLut_ = grade.lut;
+    // Sample this picture alone, before the grade, captions and transitions.
+    Project sample;
+    sample.vertical = project_.vertical;
+    sample.assets = project_.assets;
+    auto clip = *selected;
+    clip.start = 0;
+    clip.track = Track::Video;
+    clip.clearTransition();
+    clip.effects.fadeIn = clip.effects.fadeOut = 0;
+    clip.effects.grade = {};
+    sample.clips = {clip};
+    Engine preview(sample, true);
+    gradeSource_ = preview.error().isEmpty()
+        ? preview.seek(std::clamp(position_ - selected->start, 0, clip.frames - 1)) : QImage{};
+    auto values = grade.settings().toVariantMap();
+    values.insert("name", gradingLut_.name);
+    return values;
+}
+
+QString Editor::loadCube(const QUrl &url)
+{
+    if (url.isEmpty()) {
+        gradingLut_ = {};
+        return {};
+    }
+    QFile file(url.toLocalFile());
+    constexpr int limit = 16 * 1024 * 1024;
+    if (!file.open(QIODevice::ReadOnly) || file.size() > limit) return {};
+    const auto cube = ColorCube::parse(file.read(limit + 1), QFileInfo(file).fileName());
+    if (!cube) return {};
+    gradingLut_ = *cube;
+    return cube->name;
+}
+
+bool Editor::updateGrade(const QVariantMap &values, bool waveform, bool save)
+{
+    const auto selected = findClip(gradingId_);
+    Grade grade;
+    grade.lut = gradingLut_;
+    if (!selected || gradingId_ != selectionId_ || !grade.setSettings(QJsonObject::fromVariantMap(values)))
+        return false;
+    if (save) {
+        auto clip = *selected;
+        clip.effects.grade = grade;
+        return clip == *selected || replaceClip(clip);
+    }
+    if (gradeSource_.isNull()) return false;
+    auto image = gradeSource_;
+    grade.apply(image);
+    auto scope = gradeScope(image, waveform);
+    QMutexLocker lock(&images_->mutex);
+    images_->graded = image;
+    images_->scope = scope;
+    return true;
 }
 
 void Editor::setClipImageAdjustments(int brightness, int contrast, int saturation)

@@ -1,5 +1,18 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.24)
+
+# Xcode can default to an SDK newer than the Mac running the editor.
+# Set the minimum before project() so the compiler and Info.plist agree.
+if(CMAKE_GENERATOR STREQUAL "Xcode" AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(macos_target "$ENV{MACOSX_DEPLOYMENT_TARGET}")
+    if(NOT macos_target)
+        execute_process(COMMAND /usr/bin/sw_vers -productVersion
+            OUTPUT_VARIABLE macos_version COMMAND_ERROR_IS_FATAL ANY)
+        string(REGEX MATCH "^[0-9]+[.][0-9]+" macos_target "${macos_version}")
+    endif()
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${macos_target}" CACHE STRING "Minimum macOS version" FORCE)
+endif()
+
 project(Cutkind VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -9,13 +22,33 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(MLT REQUIRED IMPORTED_TARGET mlt++-7)
 
-add_library(cutkind-engine src/project.cpp src/engine.cpp src/captions.cpp
-    src/effects.cpp src/visualeffects.cpp src/transitions.cpp src/effectservices.cpp)
+add_library(cutkind-engine src/project.cpp src/mixer.cpp src/graphics.cpp src/engine.cpp src/captions.cpp
+    src/rhythm.cpp src/effects.cpp src/grade.cpp src/visualeffects.cpp src/transitions.cpp src/effectservices.cpp)
 target_link_libraries(cutkind-engine PUBLIC Qt6::Widgets PkgConfig::MLT)
 target_include_directories(cutkind-engine PUBLIC src)
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(cutkind-graphics-proof tests/graphics.cpp)
+    target_link_libraries(cutkind-graphics-proof PRIVATE cutkind-engine)
+    add_test(NAME graphics-proof COMMAND cutkind-graphics-proof)
+    set_tests_properties(graphics-proof PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    add_executable(cutkind-rhythm-proof tests/rhythm.cpp)
+    target_link_libraries(cutkind-rhythm-proof PRIVATE cutkind-engine)
+    add_test(NAME rhythm-proof COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/rhythm.sh"
+        $<TARGET_FILE:cutkind-rhythm-proof> "${CMAKE_CURRENT_BINARY_DIR}/rhythm-proof")
+    set_tests_properties(rhythm-proof PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
+    add_executable(cutkind-mixer-proof tests/mixer.cpp)
+    target_link_libraries(cutkind-mixer-proof PRIVATE cutkind-engine)
+    add_test(NAME mixer-proof COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/mixer.sh"
+        $<TARGET_FILE:cutkind-mixer-proof> "${CMAKE_CURRENT_BINARY_DIR}/mixer-proof"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shared/fixtures/mixer.json")
+    set_tests_properties(mixer-proof PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
+    add_executable(cutkind-grade-proof tests/grade.cpp)
+    target_link_libraries(cutkind-grade-proof PRIVATE cutkind-engine)
+    add_test(NAME grade-proof COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/grade.sh"
+        $<TARGET_FILE:cutkind-grade-proof> "${CMAKE_CURRENT_BINARY_DIR}/grade-proof")
+    set_tests_properties(grade-proof PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 90)
     add_executable(cutkind-effects-proof tests/effects.cpp)
     target_link_libraries(cutkind-effects-proof PRIVATE cutkind-engine)
     add_test(NAME effects-proof COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/effects.sh"
@@ -35,12 +68,12 @@ endif()
 option(CUTKIND_BUILD_UI "Build the Cutkind desktop editor" ON)
 if(CUTKIND_BUILD_UI)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Quick QuickControls2)
-    qt_add_executable(Cutkind MACOSX_BUNDLE src/main.cpp src/editor.cpp src/editor_captions.cpp src/editor.h)
+    qt_add_executable(Cutkind MACOSX_BUNDLE src/main.cpp src/editor.cpp src/editor_rhythm.cpp src/editor_captions.cpp src/editor.h)
     target_link_libraries(Cutkind PRIVATE cutkind-engine Qt6::Quick Qt6::QuickControls2)
     qt_add_resources(Cutkind "editor-ui" PREFIX "/cutkind" BASE qml
-        FILES qml/Main.qml qml/EditorMenuBar.qml qml/CutButton.qml qml/Timeline.qml qml/CaptionPanel.qml qml/ClipEffects.qml
+        FILES qml/Main.qml qml/TimingDialog.qml qml/AdjustmentDialog.qml qml/MixerDialog.qml qml/GraphicsDialog.qml qml/SafeGuides.qml qml/EditorMenuBar.qml qml/CutButton.qml qml/Timeline.qml qml/CaptionPanel.qml qml/CaptionFormatDialog.qml qml/ClipEffects.qml
               qml/EffectBrowser.qml qml/EffectStack.qml qml/ToolIcon.qml qml/ExportOptions.qml
-              qml/AboutDialog.qml qml/CutkindMark.qml)
+              qml/AboutDialog.qml qml/CutkindMark.qml qml/GradeDialog.qml qml/CutComboBox.qml)
     qt_add_resources(Cutkind "transition-samples" PREFIX "/cutkind" BASE assets
         FILES assets/transitions/lake.png assets/transitions/balloon.png)
     if(BUILD_TESTING)
@@ -48,6 +81,14 @@ if(CUTKIND_BUILD_UI)
         target_sources(Cutkind PRIVATE tests/ui.cpp)
         target_link_libraries(Cutkind PRIVATE Qt6::Test)
         target_compile_definitions(Cutkind PRIVATE CUTKIND_UI_TEST=1)
+        add_test(NAME rhythm-ui COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/rhythm-ui.sh"
+            $<TARGET_FILE:Cutkind> "${CMAKE_CURRENT_BINARY_DIR}/rhythm-ui")
+        set_tests_properties(rhythm-ui PROPERTIES TIMEOUT 90
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;SDL_AUDIODRIVER=dummy")
+        add_test(NAME graphics-ui COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/graphics-ui.sh"
+            $<TARGET_FILE:Cutkind> "${CMAKE_CURRENT_BINARY_DIR}/graphics-ui")
+        set_tests_properties(graphics-ui PROPERTIES TIMEOUT 60
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software;SDL_AUDIODRIVER=dummy")
         add_test(NAME desktop-proof COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/ui-proof.sh"
             $<TARGET_FILE:Cutkind> "${CMAKE_CURRENT_BINARY_DIR}/desktop-proof")
         add_test(NAME export-proof COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/export-proof.sh"

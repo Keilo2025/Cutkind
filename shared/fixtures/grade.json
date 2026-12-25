@@ -1,0 +1,11 @@
+{
+  "fps": 30, "frames": 30, "input": [80, 100, 120], "tolerance": 12,
+  "grade": {
+    "ev": 10, "temperature": 50, "tint": -25, "intensity": 75,
+    "target": 0, "mask": 1, "centerX": 50, "centerY": 30,
+    "width": 60, "height": 40, "feather": 20, "invert": false
+  },
+  "cube": "# Swap red and blue\nTITLE \"Swap\"\nLUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n",
+  "inside": [124, 147, 125],
+  "outside": [80, 100, 120]
+}

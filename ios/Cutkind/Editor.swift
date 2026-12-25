@@ -61,7 +61,7 @@ final class Editor: ObservableObject {
     var index: Int { draft.index(at: frame) }
     var selected: Clip? { draft.clips.isEmpty ? nil : draft.clips[index] }
     var selectedSource: Movie.Source? { movie?.sources[index] }
-    var canSplit: Bool { selected != nil && frame > draft.start(index) + (selected?.overlap ?? 0) && frame < draft.duration }
+    var canSplit: Bool { selected != nil && frame > draft.start(index) + (selected?.overlap ?? 0) && frame < draft.start(index + 1) }
     var canUndo: Bool { !history.isEmpty }
     var canRedo: Bool { !future.isEmpty }
 
@@ -135,7 +135,7 @@ final class Editor: ObservableObject {
     // Prepare the next graph and save atomically before replacing the active edit.
     private func apply(_ snapshot: Snapshot, persist: Bool = true) async throws {
         let next = snapshot.draft
-        let built = next.clips.isEmpty ? nil : try await Movie.build(next, media: store.media)
+        let built = next.clips.isEmpty ? nil : try await Movie.build(next, media: store.media, reusing: movie)
         try Task.checkCancellation()
         if persist { try store.save(next) }
         movie = built
@@ -214,7 +214,7 @@ final class Editor: ObservableObject {
                     try await self.commit(draft, at: 0)
                     self.recoveryFailed = false
                 } catch {
-                    for name in Set(draft.clips.map(\.file)) {
+                    for name in Set(draft.allClips.map(\.file)) {
                         try? FileManager.default.removeItem(at: self.store.media.appending(path: name))
                     }
                     throw error

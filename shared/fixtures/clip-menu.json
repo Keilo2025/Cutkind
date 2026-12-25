@@ -1,0 +1,10 @@
+{
+  "fps": 30,
+  "frames": 60,
+  "cut": 24,
+  "tail": 36,
+  "transition": "black",
+  "overlap": 15,
+  "incomingStart": 9,
+  "joinedFrames": 45
+}

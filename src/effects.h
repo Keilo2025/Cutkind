@@ -12,6 +12,7 @@ namespace Mlt { class Profile; class Producer; class Playlist; }
 namespace cutkind {
 
 struct Clip;
+struct Graphic;
 inline constexpr int maxEffects = 32;
 inline constexpr int maxEffectKeys = 5000;
 
@@ -60,9 +61,10 @@ enum class Easing { Linear, Smooth, EaseIn, EaseOut };
 void applyVisual(QImage &image, const Effect &effect, int frame, int frames);
 QImage compositeTransition(const QImage &a, const QImage &b, const QString &style, double progress);
 void registerEffectServices();
+bool attachGraphic(Mlt::Producer &source, Mlt::Profile &profile, const Graphic &graphic);
 bool attachStack(Mlt::Producer &source, Mlt::Profile &profile, const Clip &clip, QString &error);
 bool attachAudioFades(Mlt::Producer &source, Mlt::Profile &profile, const Clip &clip,
-                      bool audioOnly, const Clip *next);
+                      bool audioOnly, const Clip *next, const QVector<float> &curve);
 bool addVideoTransition(Mlt::Playlist &playlist, Mlt::Profile &profile, int index,
                         const QString &style, Easing easing);
 

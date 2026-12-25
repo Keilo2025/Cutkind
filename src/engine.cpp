@@ -57,6 +57,36 @@ qint64 VideoExport::estimatedBytes(bool vertical, int frames, double coverage) c
     return 2048 + qRound64(seconds * (videoKbps + audioKbps()) * 1000 / 8 * 1.01);
 }
 
+// Use the same chain for playback, export and mixer analysis. A horizontal
+// segment in time_map repeats one picture and returns silent audio samples.
+bool applyTiming(Mlt::Producer &source, Mlt::Profile &profile, const Timing &timing)
+{
+    if (!timing.active())
+        return true;
+    Mlt::Chain chain(profile);
+    Mlt::Link link("timeremap");
+    if (!chain.is_valid() || !link.is_valid())
+        return false;
+    chain.set_source(source);
+    const auto points = timing.points();
+    const int length = points.last().output;
+    chain.set("length", length);
+    chain.set_in_and_out(0, length - 1);
+    link.set("length", length + 1);
+    link.set_in_and_out(0, length);
+    for (const auto &point : points) {
+        // MLT floors the time in native frames. Avoid falling one frame
+        // behind when a frame boundary rounds down through double seconds.
+        const double seconds = (timing.first + point.source + 1e-7) / fps;
+        if (link.anim_set("time_map", seconds, point.output, length + 1))
+            return false;
+    }
+    if (chain.attach(link))
+        return false;
+    source = Mlt::Producer(chain);
+    return true;
+}
+
 namespace {
 
 constexpr int previewResolution = 360;
@@ -84,7 +114,7 @@ bool localFile(const QString &path)
 }
 
 QString renderOverlay(const QString &text, const Mlt::Profile &profile, const QString &path,
-                      std::optional<CaptionStyle> captionStyle)
+                      const Project *captionProject, const Clip &clip)
 {
     const int width = profile.width();
     const int height = profile.height();
@@ -94,26 +124,48 @@ QString renderOverlay(const QString &text, const Mlt::Profile &profile, const QS
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setRenderHint(QPainter::TextAntialiasing);
     QFont font;
-    const bool punch = captionStyle == CaptionStyle::Punch;
-    const int fontSize = width / (captionStyle ? (width < height ? 19 : 34) : (width < height ? 16 : 25));
-    font.setPixelSize(std::max(1, std::min(fontSize, height / (captionStyle ? 19 : 14))));
-    font.setWeight(punch ? QFont::Bold : QFont::DemiBold);
-    painter.setFont(font);
-    const int flags = Qt::AlignHCenter | Qt::TextWordWrap
-        | (captionStyle ? 0 : Qt::TextDontClip);
+    const auto &format = captionProject ? captionProject->captionFormat : clip.titleFormat;
+    const bool styled = captionProject || clip.titleStyle != "Original";
+    const bool punch = captionProject && captionProject->captionStyle == CaptionStyle::Punch;
+    const bool custom = format != CaptionFormat{};
+    if (format.font == "Serif")
+        font.setFamily("Georgia");
+    if (format.font == "Mono")
+        font.setFamily("Menlo");
+    const int base = styled ? std::min(width / (width < height ? 19 : 34), height / 19)
+                                    : std::min(width / (width < height ? 16 : 25), height / 14);
+    font.setPixelSize(std::max(1, qRound(base * format.size / 100.)));
+    font.setWeight(punch || format.font != "System" ? QFont::Bold : QFont::DemiBold);
+    const int flags = Qt::AlignHCenter | (custom ? Qt::TextWrapAnywhere | Qt::TextWordWrap : Qt::TextWordWrap)
+        | (styled ? 0 : Qt::TextDontClip);
     const int side = width / 10;
     const QRect textArea(side, 0, width - 2 * side, height / 3);
-    const auto measured = painter.boundingRect(textArea, flags, text);
+    QRect measured;
+    for (;;) {
+        painter.setFont(font);
+        measured = painter.boundingRect(textArea, flags, text);
+        if (!custom || measured.height() <= height * .72 || font.pixelSize() == 1)
+            break;
+        font.setPixelSize(std::max(1, font.pixelSize() * 9 / 10));
+    }
     const int padding = font.pixelSize() / 2;
-    const int bottom = captionStyle ? 86 : 85;
-    const int y = std::max(height / 10, height * bottom / 100 - measured.height());
-    const int panelWidth = std::min(textArea.width() + padding, measured.width() + 2 * padding);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(punch ? QColor("#f0b4ca") : QColor(18, 17, 24, 218));
-    painter.drawRoundedRect(QRect((width - panelWidth) / 2, y - padding / 2, panelWidth,
-                                   measured.height() + padding), padding / 2, padding / 2);
-    painter.setPen(punch ? QColor("#221629") : QColor(Qt::white));
-    painter.drawText(QRect(side, y, textArea.width(), height - y), flags, text);
+    const int bottom = styled ? 86 : 85;
+    const int y = format.position == "Top" ? height * 14 / 100
+                : format.position == "Middle" ? (height - measured.height()) / 2
+                : std::max(height / 10, height * bottom / 100 - measured.height());
+    const int margin = std::max(0, (textArea.width() - measured.width()) / 2);
+    const int shift = format.alignment == "Left" ? -margin : format.alignment == "Right" ? margin : 0;
+    if (format.background) {
+        const int panelWidth = std::min(textArea.width() + padding, measured.width() + 2 * padding);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(!format.backgroundColor.isEmpty() ? QColor(format.backgroundColor)
+                         : punch ? QColor("#f0b4ca") : QColor(18, 17, 24, 218));
+        painter.drawRoundedRect(QRect((width - panelWidth) / 2 + shift, y - padding / 2, panelWidth,
+                                       measured.height() + padding), padding / 2, padding / 2);
+    }
+    painter.setPen(!format.textColor.isEmpty() ? QColor(format.textColor)
+                   : punch ? QColor("#221629") : QColor(Qt::white));
+    painter.drawText(QRect(side + shift, y, textArea.width(), height - y), flags, text);
     painter.end();
     return image.save(path) ? path : QString{};
 }
@@ -337,9 +389,13 @@ Engine::Engine(const Project &project, const VideoExport &video)
     background.append(black);
     tractor_->set_track(background, 0);
 
+    const auto curves = mixCurves(project, *profile_, error_);
+    if (!error_.isEmpty())
+        return;
     auto rows = project.tracks();
     const int captionLayer = rows.size();
-    QVector<QVector<Clip>> layers(rows.size() + 1);
+    const int graphicsLayer = captionLayer + 1;
+    QVector<QVector<Clip>> layers(rows.size() + 2);
     for (const auto &clip : project.clips) {
         // Keep the full edit duration, but omit hidden tracks from every output.
         if (!project.trackVisible(clip.track))
@@ -348,11 +404,20 @@ Engine::Engine(const Project &project, const VideoExport &video)
         // Avoid switching color conversions at the edges of an RGBA transition.
         rgba_ |= (clip.mixStyle != "dissolve" && project.clipKind(clip) != Kind::Audio)
             || clip.easing != Easing::Linear || clip.effects.blend != "normal"
-            || clip.effects.transition > Transition::FadeThroughBlack
+            || clip.effects.grade != Grade{} || clip.effects.transition > Transition::FadeThroughBlack
             || std::ranges::any_of(clip.effects.stack, [](const Effect &effect) {
                 const auto *spec = effectSpec(effect.id);
                 return effect.enabled && spec && !spec->audioService;
             });
+    }
+    if (!project.graphics.isEmpty()) {
+        rows.prepend({graphicsLayer, Kind::Title, 1});
+        for (const auto &graphic : project.graphics) {
+            if (graphic.start < duration_)
+                layers[graphicsLayer].append({newId(), -1, Track::Titles, graphic.start, 0,
+                                              std::min(duration_ - graphic.start, graphic.frames)});
+        }
+        rgba_ = true;
     }
     if (project.showCaptions && !project.captions.isEmpty()) {
         rows.prepend({captionLayer, Kind::Title, 1});
@@ -366,6 +431,15 @@ Engine::Engine(const Project &project, const VideoExport &video)
     int index = 0;
     for (auto row = rows.crbegin(); row != rows.crend(); ++row) {
         const int layer = row->id;
+        // The title row is present even with no titles. By this point all
+        // picture transitions are in the field, but no text has been drawn.
+        if (layer == Track::Titles && !project.rhythm.adjustments.isEmpty()) {
+            rgba_ = true;
+            if (!plantAdjustments(*tractor_, *profile_, project.rhythm.adjustments, duration_)) {
+                error_ = QStringLiteral("Could not render the adjustment layers.");
+                return;
+            }
+        }
         auto &clips = layers[layer];
         if (clips.isEmpty())
             continue;
@@ -382,6 +456,17 @@ Engine::Engine(const Project &project, const VideoExport &video)
                 playlist.blank(clip.start - cursor - 1);
             cursor = clip.end();
 
+            if (layer == graphicsLayer) {
+                Mlt::Producer source(*profile_, "loader-nogl", "color:0x00000000");
+                source.set("length", clip.frames);
+                source.set_in_and_out(0, clip.frames - 1);
+                if (!source.is_valid() || !attachGraphic(source, *profile_, project.graphics.at(i))) {
+                    error_ = QStringLiteral("Could not render motion graphics.");
+                    return;
+                }
+                playlist.append(source, 0, clip.frames - 1);
+                continue;
+            }
             const auto kind = project.clipKind(clip);
             QString path;
             if (kind == Kind::Title) {
@@ -389,7 +474,7 @@ Engine::Engine(const Project &project, const VideoExport &video)
                     titles_ = std::make_unique<QTemporaryDir>();
                 if (titles_->isValid())
                     path = renderOverlay(clip.text, *profile_, titles_->filePath(newId() + ".png"),
-                                         layer == captionLayer ? std::optional(project.captionStyle) : std::nullopt);
+                                         layer == captionLayer ? &project : nullptr, clip);
             } else {
                 path = project.assets.at(clip.asset).path;
                 if (!localFile(path)) {
@@ -446,11 +531,23 @@ Engine::Engine(const Project &project, const VideoExport &video)
                 source.set("length", clip.in + clip.frames);
                 source.set_in_and_out(0, clip.in + clip.frames - 1);
             }
-            if (layer == captionLayer && project.captionStyle == CaptionStyle::Punch && clip.frames >= 6) {
-                Mlt::Filter enter(*profile_, "brightness");
-                enter.set("alpha", "0=0.3;4=1");
-                enter.set_in_and_out(0, clip.frames - 1);
-                source.attach(enter);
+            if (!applyTiming(source, *profile_, clip.timing)) {
+                error_ = QStringLiteral("This clip needs the MLT time remap service.");
+                return;
+            }
+            if (layer == captionLayer) {
+                const auto &animation = project.rhythm.animation;
+                const auto alpha = [&](int frame) {
+                    return captionAlpha(animation, project.captionStyle, frame, clip.frames);
+                };
+                if (alpha(0) < 1.) {
+                    Mlt::Filter enter(*profile_, "brightness");
+                    enter.set_in_and_out(0, clip.frames - 1);
+                    const int ramp = animation == "Fade" ? std::min(6, (clip.frames - 1) / 2) : 4;
+                    for (int frame : {0, ramp, clip.frames - 1 - ramp, clip.frames - 1})
+                        enter.anim_set("alpha", alpha(frame), frame, clip.frames);
+                    source.attach(enter);
+                }
             }
             const bool framed = (kind == Kind::Video || kind == Kind::Image)
                 && (clip.effects.fill || !clip.effects.framing.isEmpty());
@@ -464,7 +561,7 @@ Engine::Engine(const Project &project, const VideoExport &video)
                 return;
             const auto *next = i + 1 < clips.size() ? &clips.at(i + 1) : nullptr;
             if (clip.supportsAudio(kind)
-                && !attachAudioFades(source, *profile_, clip, kind == Kind::Audio, next)) {
+                && !attachAudioFades(source, *profile_, clip, kind == Kind::Audio, next, curves.value(clip.id))) {
                 error_ = QStringLiteral("Could not apply the sound fades.");
                 return;
             }

@@ -7,19 +7,25 @@ enum Waveform {
     // Keep one RMS value per bar, never the entire decoded soundtrack.
     static func read(_ movie: Movie, frames: Int, columns: Int,
                      progress: (@MainActor ([Float]) -> Void)? = nil) async throws -> [Float] {
+        try await read(asset: movie.composition, mix: movie.audioMix, frames: frames,
+                       columns: columns, progress: progress)
+    }
+
+    static func read(asset: AVAsset, mix: AVAudioMix? = nil, frames: Int, columns: Int,
+                     progress: (@MainActor ([Float]) -> Void)? = nil) async throws -> [Float] {
         guard frames > 0, columns > 0 else { return [] }
-        let tracks = try await movie.composition.loadTracks(withMediaType: .audio)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
         guard !tracks.isEmpty else { return [] }
 
         let rate = 24_000
         let length = frames * rate / Timeline.fps
-        let reader = try AVAssetReader(asset: movie.composition)
+        let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32,
             AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: false,
             AVSampleRateKey: rate, AVNumberOfChannelsKey: 1
         ])
-        output.audioMix = movie.audioMix
+        output.audioMix = mix
         output.alwaysCopiesSampleData = false
         let failure = EditError("Waveform unavailable")
         guard reader.canAdd(output) else { throw failure }

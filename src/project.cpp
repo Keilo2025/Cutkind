@@ -36,6 +36,8 @@ QJsonObject saveEffects(const ClipEffects &effects)
                                                      {"contrast", adjustments.contrast},
                                                      {"saturation", adjustments.saturation}});
     }
+    if (effects.grade != Grade{})
+        fields.insert("grade", effects.grade.serialize());
     if (effects.blend != "normal")
         fields.insert("blend", effects.blend);
     if (!effects.stack.isEmpty()) {
@@ -99,6 +101,8 @@ bool readEffects(const QJsonValue &value, ClipEffects &effects, int version)
             effects.stack.append(std::move(effect));
         }
     }
+    if (fields.contains("grade") && (version < 12 || !effects.grade.read(fields["grade"].toObject())))
+        return false;
     if (fields.contains("imageAdjustments")) {
         const auto adjustments = fields["imageAdjustments"].toObject();
         effects.imageAdjustments = {adjustments["brightness"].toInt(101),
@@ -221,6 +225,8 @@ int Project::sourceLimit(const Clip &clip) const
 {
     if (clip.asset < 0)
         return maxFrames;
+    if (clip.timing.active())
+        return clip.timing.valid(assets.at(clip.asset).frames) ? clip.timing.points().last().output : 0;
     return std::clamp(assets.at(clip.asset).frames * 100 / clip.effects.speed, 1, maxFrames);
 }
 
@@ -255,7 +261,7 @@ bool Project::validClip(const Clip &clip) const
         || clip.asset < -1 || clip.asset >= assets.size() || !hasTrack(clip.track)
         || (clip.crossfade != 0 && (clip.crossfade < 2 || clip.crossfade >= clip.frames
                                     || clip.asset < 0))
-        || clip.volume < 0 || clip.volume > 200
+        || clip.volume < 0 || clip.volume > Clip::maxVolume
         || clip.effects.speed < 25 || clip.effects.speed > 400
         || clip.effects.fadeIn < 0 || clip.effects.fadeIn > maxFrames
         || clip.effects.fadeOut < 0 || clip.effects.fadeOut > maxFrames
@@ -269,6 +275,17 @@ bool Project::validClip(const Clip &clip) const
             || (clip.stream == ClipStream::AudioOnly && !assets.at(clip.asset).hasEmbeddedAudio)))
         return false;
     const auto kind = clipKind(clip);
+    if (clip.timing.active() && (clip.asset < 0 || assets.at(clip.asset).kind != Kind::Video
+                                 || clip.effects.speed != 100))
+        return false;
+    if (clip.titleStyle != "Original" || clip.titleFormat != CaptionFormat{}) {
+        CaptionFormat expected;
+        if (kind != Kind::Title || !titlePreset(clip.titleStyle, expected, clip.titleFormat)
+            || expected != clip.titleFormat)
+            return false;
+    }
+    if (!clip.effects.grade.valid() || ((kind == Kind::Audio || kind == Kind::Title) && clip.effects.grade != Grade{}))
+        return false;
     if (!validStack(clip.effects.stack, kind != Kind::Audio, clip.supportsAudio(kind))
         || clip.effects.transition < Transition::Dissolve || clip.effects.transition >= Transition::Count
         || !blendSpec(clip.effects.blend) || (kind == Kind::Audio && (clip.effects.blend != "normal"
@@ -373,6 +390,12 @@ bool Project::save(const QString &path, QString &error, const QString &original)
                 version = std::max(version, 6);
             }
         }
+        if (clip.timing.active())
+            entry.insert("timing", clip.timing.json());
+        if (clip.titleStyle != "Original") {
+            entry.insert("titleStyle", clip.titleStyle);
+            entry.insert("titleFormat", clip.titleFormat.serialize());
+        }
         timeline.append(entry);
     }
     for (const auto &cue : captions) {
@@ -381,15 +404,40 @@ bool Project::save(const QString &path, QString &error, const QString &original)
     }
     if (!hiddenTracks_.isEmpty())
         version = 10;
+    if (captionFormat != CaptionFormat{})
+        version = 11;
+    if (std::ranges::any_of(clips, [](const Clip &clip) { return clip.effects.grade != Grade{}; }))
+        version = 12;
+    if (mixer != Mixer{})
+        version = std::max(version, 13);
+    QJsonArray overlays;
+    for (const auto &graphic : graphics)
+        overlays.append(graphic.json());
+    if (!overlays.isEmpty())
+        version = std::max(version, 14);
+    if (rhythm != Rhythm{} || std::ranges::any_of(clips, [](const Clip &clip) {
+            return clip.timing.active() || clip.titleStyle != "Original";
+        }))
+        version = std::max(version, 15);
+    if (std::ranges::any_of(clips, [](const Clip &clip) { return clip.volume > 200; }))
+        version = 16;
     QJsonObject data{{"format", "cutkind"}, {"version", version}, {"fps", fps}, {"vertical", vertical},
                      {"assets", media}, {"clips", timeline}, {"captions", subtitles},
                      {"captionStyle", int(captionStyle)}, {"showCaptions", showCaptions}};
+    if (!overlays.isEmpty())
+        data.insert("graphics", overlays);
+    if (rhythm != Rhythm{})
+        data.insert("rhythm", rhythm.json());
     QJsonArray additionalTracks;
     for (int id = Track::Titles + 1; id < trackKinds_.size(); ++id)
         additionalTracks.append(trackKind(id) == Kind::Video ? "video" : "audio");
     if (version >= 4)
         data.insert("additionalTracks", additionalTracks);
-    if (!hiddenTracks_.isEmpty()) {
+    if (mixer != Mixer{})
+        data.insert("mixer", mixer.json());
+    if (version >= 11)
+        data.insert("captionFormat", captionFormat.serialize());
+    if (version >= 10) {
         QJsonArray hidden;
         for (int id = 0; id < trackKinds_.size(); ++id) {
             if (hiddenTracks_.contains(id))
@@ -425,7 +473,7 @@ bool Project::load(const QString &path, Project &project, QString &error, QStrin
     }
     const auto root = QJsonDocument::fromJson(file.readAll()).object();
     const int version = root["version"].toInt();
-    if (root["format"] != QStringLiteral("cutkind") || version < 1 || version > 10
+    if (root["format"] != QStringLiteral("cutkind") || version < 1 || version > 16
         || root["fps"].toInt() != fps || !root["vertical"].isBool()
         || !root["assets"].isArray() || !root["clips"].isArray()) {
         error = QStringLiteral("Unsupported or damaged Cutkind project.");
@@ -434,6 +482,8 @@ bool Project::load(const QString &path, Project &project, QString &error, QStrin
     Project result;
     result.vertical = root["vertical"].toBool();
     error = QStringLiteral("This project contains invalid media or timeline entries.");
+    if (root.contains("rhythm") && (version < 15 || !result.rhythm.read(root["rhythm"].toObject())))
+        return false;
     if (version >= 4) {
         if (!root["additionalTracks"].isArray())
             return false;
@@ -444,6 +494,8 @@ bool Project::load(const QString &path, Project &project, QString &error, QStrin
                 return false;
         }
     }
+    if (root.contains("mixer") && (version < 13 || !result.mixer.read(root["mixer"].toObject(), result)))
+        return false;
     if (version >= 10) {
         if (!root["hiddenTracks"].isArray())
             return false;
@@ -472,6 +524,15 @@ bool Project::load(const QString &path, Project &project, QString &error, QStrin
         Clip clip{object["id"].toString(), object["asset"].toInt(-2), track,
                   object["start"].toInt(-1), object["in"].toInt(-1), object["frames"].toInt(),
                   object["volume"].toInt(-1), object["text"].toString()};
+        if (version < 16 && clip.volume > 200)
+            return false;
+        if (object.contains("timing") && (version < 15 || !clip.timing.read(object["timing"].toObject())))
+            return false;
+        if (object.contains("titleStyle") || object.contains("titleFormat")) {
+            clip.titleStyle = object["titleStyle"].toString();
+            if (version < 15 || clip.titleStyle == "Original" || !clip.titleFormat.read(object["titleFormat"].toObject()))
+                return false;
+        }
         if (version >= 5 && object.contains("crossfade"))
             clip.crossfade = object["crossfade"].toInt(-1);
         if (version >= 6 && (object.contains("mixStyle") || object.contains("easing"))) {
@@ -499,7 +560,8 @@ bool Project::load(const QString &path, Project &project, QString &error, QStrin
     if (version >= 2) {
         const int style = root["captionStyle"].toInt(-1);
         if (style < 0 || style > int(CaptionStyle::Punch) || !root["captions"].isArray()
-            || !root["showCaptions"].isBool()) {
+            || !root["showCaptions"].isBool()
+            || (version >= 11 && !result.captionFormat.read(root["captionFormat"].toObject()))) {
             error = QStringLiteral("This project contains invalid caption settings.");
             return false;
         }
@@ -512,6 +574,19 @@ bool Project::load(const QString &path, Project &project, QString &error, QStrin
         }
         if (!validateCaptions(result.captions, error))
             return false;
+    }
+    if (root.contains("graphics")) {
+        error = QStringLiteral("This project contains invalid motion graphics.");
+        const auto overlays = root["graphics"].toArray();
+        if (version < 14 || overlays.isEmpty())
+            return false;
+        for (const auto &item : overlays) {
+            Graphic graphic;
+            if (!graphic.read(item.toObject())
+                || (!result.graphics.isEmpty() && graphic.start < result.graphics.last().end()))
+                return false;
+            result.graphics.append(graphic);
+        }
     }
     project = std::move(result);
     if (original)

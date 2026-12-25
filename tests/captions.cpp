@@ -4,6 +4,9 @@
 
 #include <QApplication>
 #include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QTemporaryDir>
 #include <QTextStream>
 
@@ -77,5 +80,53 @@ int main(int argc, char **argv)
         || !check(visible.seek(44) != visible.seek(45), "Adjacent cue boundary")
         || !check(visible.seek(15) != visible.seek(19), "Punch entrance animation"))
         return 1;
+    QFile fixture(QFileInfo(__FILE__).dir().filePath("../shared/fixtures/captions.json"));
+    if (!check(fixture.open(QIODevice::ReadOnly), "Open shared caption fixture"))
+        return 1;
+    const auto example = QJsonDocument::fromJson(fixture.readAll()).object();
+    Project styled = project;
+    styled.captions.clear();
+    styled.captionStyle = CaptionStyle::Clean;
+    for (const auto &value : example["cues"].toArray()) {
+        const auto row = value.toObject();
+        styled.captions.append({row["id"].toString(), row["start"].toInt(), row["frames"].toInt(),
+                                row["text"].toString()});
+    }
+    const auto format = example["format"].toObject();
+    if (!check(styled.captionFormat.read(format), "Read shared formatting")
+        || !check(styled.save(file, error) && Project::load(file, reopened, error), "Reopen formatted captions")
+        || !check(reopened.captionFormat == styled.captionFormat && reopened.captions == styled.captions,
+                  "Caption format roundtrip"))
+        return 1;
+    const auto hasGreen = [](const QImage &image) {
+        int count = 0;
+        for (int y = 0; y < image.height() / 3; ++y) {
+            for (int x = 0; x < image.width() / 2; ++x) {
+                const auto c = image.pixelColor(x, y);
+                if (c.green() > 150 && c.red() < 120 && c.blue() < 120)
+                    ++count;
+            }
+        }
+        return count > 40;
+    };
+    for (bool vertical : {true, false}) {
+        styled.vertical = vertical;
+        Engine custom(styled, true);
+        if (!check(!hasGreen(custom.seek(4)) && hasGreen(custom.seek(5)) && hasGreen(custom.seek(24))
+                   && !hasGreen(custom.seek(25)), "Position, color and exact cue boundaries"))
+            return 1;
+        auto withPanel = styled;
+        withPanel.captionFormat.background = true;
+        Engine panel(withPanel, true);
+        if (!check(custom.seek(10) != panel.seek(10) && custom.seek(4) == panel.seek(4),
+                   "Background toggle changed caption only"))
+            return 1;
+    }
+    for (auto key : {"textColor", "position", "font", "size", "background", "alignment", "backgroundColor"}) {
+        auto invalid = format;
+        invalid[key] = "invalid";
+        if (!check(!styled.captionFormat.read(invalid), "Invalid formatting accepted"))
+            return 1;
+    }
     return 0;
 }

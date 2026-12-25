@@ -13,6 +13,7 @@ namespace cutkind {
 namespace {
 
 constexpr auto fadeService = "cutkind.audioFade";
+constexpr auto graphicService = "cutkind.graphic";
 constexpr auto stackService = "cutkind.stack";
 constexpr auto transitionService = "cutkind.transition";
 
@@ -46,6 +47,17 @@ int writeFrame(mlt_frame frame, const QImage &result, uint8_t **data, mlt_image_
     return mlt_frame_set_image(frame, output, bytes, mlt_pool_release);
 }
 
+int graphicImage(mlt_frame frame, uint8_t **data, mlt_image_format *format, int *w, int *h, int)
+{
+    const int local = mlt_frame_pop_service_int(frame);
+    auto filter = static_cast<mlt_filter>(mlt_frame_pop_service(frame));
+    const auto *graphic = static_cast<const Graphic *>(
+        mlt_properties_get_data(MLT_FILTER_PROPERTIES(filter), "graphic", nullptr));
+    const auto profile = mlt_service_profile(MLT_FILTER_SERVICE(filter));
+    return writeFrame(frame, graphic->render({profile->width, profile->height}, local),
+                      data, format, w, h);
+}
+
 int filterImage(mlt_frame frame, uint8_t **data, mlt_image_format *format, int *w, int *h, int)
 {
     auto filter = static_cast<mlt_filter>(mlt_frame_pop_service(frame));
@@ -56,8 +68,17 @@ int filterImage(mlt_frame frame, uint8_t **data, mlt_image_format *format, int *
     const int length = mlt_filter_get_length(filter);
     auto image = readFrame(frame, *w, *h);
     const int sourceFrame = position + mlt_filter_get_in(filter);
-    for (const auto &effect : *stack)
-        applyVisual(image, {effect.id, effect.amountAt(sourceFrame)}, position, length);
+    if (const auto *layers = static_cast<const QVector<Adjustment> *>(
+            mlt_properties_get_data(properties, "adjustments", nullptr))) {
+        for (const auto &layer : *layers)
+            if (position >= layer.start && position < layer.end)
+                applyVisual(image, {layer.id, layer.amount}, position, length);
+    } else {
+        for (const auto &effect : *stack)
+            applyVisual(image, {effect.id, effect.amountAt(sourceFrame)}, position, length);
+    }
+    if (const auto *grade = static_cast<const Grade *>(mlt_properties_get_data(properties, "grade", nullptr)))
+        grade->apply(image);
     const int in = mlt_properties_get_int(properties, "fadeIn");
     const int out = mlt_properties_get_int(properties, "fadeOut");
     if (position < in || length - 1 - position < out) {
@@ -117,6 +138,7 @@ struct SoundRamp {
 struct SoundEnvelope {
     int length, fadeIn, fadeOut;
     SoundRamp incoming, outgoing;
+    QVector<float> curve;
 };
 
 int fadeSound(mlt_frame frame, void **buffer, mlt_audio_format *format, int *frequency,
@@ -130,7 +152,7 @@ int fadeSound(mlt_frame frame, void **buffer, mlt_audio_format *format, int *fre
     const int error = mlt_frame_get_audio(frame, buffer, format, frequency, channels, samples);
     if (error || !*buffer || *format != mlt_audio_f32le)
         return error ? error : 1;
-    if (position >= std::max(fade.fadeIn, fade.incoming.frames)
+    if (fade.curve.isEmpty() && position >= std::max(fade.fadeIn, fade.incoming.frames)
         && position + 1 <= fade.length - std::max(fade.fadeOut, fade.outgoing.frames))
         return 0;
     auto *data = static_cast<float *>(*buffer);
@@ -139,7 +161,9 @@ int fadeSound(mlt_frame frame, void **buffer, mlt_audio_format *format, int *fre
         const double remaining = fade.length - t;
         const double edge = std::min({1., fade.fadeIn ? t / fade.fadeIn : 1.,
                                      fade.fadeOut ? remaining / fade.fadeOut : 1.});
-        const float gain = std::max(0., edge) * fade.incoming.at(t) * fade.outgoing.at(remaining);
+        float gain = std::max(0., edge) * fade.incoming.at(t) * fade.outgoing.at(remaining);
+        if (!fade.curve.isEmpty() && position >= 0 && position < fade.length)
+            gain *= std::lerp(fade.curve[position], fade.curve[position + 1], float(i) / *samples);
         for (int c = 0; c < *channels; ++c)
             *data++ *= gain;
     }
@@ -215,6 +239,18 @@ void registerEffectServices()
                 };
             return service;
         });
+    mlt_repository_register(repository, mlt_service_filter_type, graphicService,
+        [](mlt_profile, mlt_service_type, const char *, const void *) -> void * {
+            auto service = mlt_filter_new();
+            if (service)
+                service->process = [](mlt_filter filter, mlt_frame frame) {
+                    mlt_frame_push_service(frame, filter);
+                    mlt_frame_push_service_int(frame, mlt_filter_get_position(filter, frame));
+                    mlt_frame_push_get_image(frame, graphicImage);
+                    return frame;
+                };
+            return service;
+        });
     mlt_repository_register(repository, mlt_service_filter_type, stackService,
         [](mlt_profile, mlt_service_type, const char *, const void *) -> void * {
             auto service = mlt_filter_new();
@@ -245,7 +281,7 @@ void registerEffectServices()
 }
 
 bool attachAudioFades(Mlt::Producer &source, Mlt::Profile &profile, const Clip &clip,
-                      bool audioOnly, const Clip *next)
+                      bool audioOnly, const Clip *next, const QVector<float> &curve)
 {
     const auto ramp = [audioOnly](const Clip *incoming) -> SoundRamp {
         if (!audioOnly || !incoming || incoming->mixStyle == "dissolve")
@@ -254,8 +290,8 @@ bool attachAudioFades(Mlt::Producer &source, Mlt::Profile &profile, const Clip &
     };
     const SoundEnvelope fade{clip.frames, std::min(clip.effects.audioIn(audioOnly), clip.frames),
                              std::min(clip.effects.audioOut(audioOnly), clip.frames),
-                             ramp(&clip), ramp(next)};
-    if (!fade.fadeIn && !fade.fadeOut && !fade.incoming.frames && !fade.outgoing.frames)
+                             ramp(&clip), ramp(next), curve};
+    if (curve.isEmpty() && !fade.fadeIn && !fade.fadeOut && !fade.incoming.frames && !fade.outgoing.frames)
         return true;
     Mlt::Filter filter(profile, fadeService);
     if (!filter.is_valid())
@@ -264,6 +300,29 @@ bool attachAudioFades(Mlt::Producer &source, Mlt::Profile &profile, const Clip &
     filter.set("envelope", new SoundEnvelope(fade), 0,
                [](void *p) { delete static_cast<SoundEnvelope *>(p); });
     return source.attach(filter) == 0;
+}
+
+bool attachGraphic(Mlt::Producer &source, Mlt::Profile &profile, const Graphic &graphic)
+{
+    Mlt::Filter filter(profile, graphicService);
+    if (!filter.is_valid())
+        return false;
+    filter.set_in_and_out(0, graphic.frames - 1);
+    filter.set("graphic", new Graphic(graphic), 0, [](void *p) { delete static_cast<Graphic *>(p); });
+    return source.attach(filter) == 0;
+}
+
+bool plantAdjustments(Mlt::Tractor &tractor, Mlt::Profile &profile,
+                      const QVector<Adjustment> &layers, int duration)
+{
+    Mlt::Filter filter(profile, stackService);
+    if (!filter.is_valid())
+        return false;
+    filter.set_in_and_out(0, std::max(0, duration - 1));
+    filter.set("adjustments", new QVector<Adjustment>(layers), 0,
+               [](void *data) { delete static_cast<QVector<Adjustment> *>(data); });
+    tractor.plant_filter(filter, 0);
+    return true;
 }
 
 bool attachStack(Mlt::Producer &source, Mlt::Profile &profile, const Clip &clip, QString &error)
@@ -292,7 +351,7 @@ bool attachStack(Mlt::Producer &source, Mlt::Profile &profile, const Clip &clip,
     }
     const bool animated = clip.effects.transition > Transition::FadeThroughBlack && clip.frames > 1
         && (clip.effects.fadeIn || clip.effects.fadeOut);
-    if (visuals.isEmpty() && !animated)
+    if (visuals.isEmpty() && !animated && clip.effects.grade == Grade{})
         return true;
     Mlt::Filter filter(profile, stackService);
     if (filter.is_valid()) {
@@ -302,6 +361,8 @@ bool attachStack(Mlt::Producer &source, Mlt::Profile &profile, const Clip &clip,
             filter.set("fadeOut", std::min(clip.frames - 1, clip.effects.fadeOut));
             filter.set("fadeStyle", fadeStyle(clip.effects.transition).toLatin1().constData());
         }
+        if (clip.effects.grade != Grade{})
+            filter.set("grade", new Grade(clip.effects.grade), 0, [](void *p) { delete static_cast<Grade *>(p); });
         filter.set("stack", new QVector<Effect>(std::move(visuals)), 0,
                    [](void *p) { delete static_cast<QVector<Effect> *>(p); });
         if (!source.attach(filter))

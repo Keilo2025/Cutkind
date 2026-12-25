@@ -1,0 +1,16 @@
+{
+  "fps": 30,
+  "frames": 60,
+  "initial": 100,
+  "drags": [
+    { "dy": -50, "volume": 200 },
+    { "dy": -1, "volume": 202 },
+    { "dy": -100, "volume": 400 },
+    { "dy": 50, "volume": 300 },
+    { "dy": 50, "volume": 200 },
+    { "dy": 50, "volume": 100 },
+    { "dy": 50, "volume": 0 },
+    { "dy": -50, "volume": 100 },
+    { "dy": 25, "volume": 50 }
+  ]
+}

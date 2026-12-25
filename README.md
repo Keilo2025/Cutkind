@@ -1,6 +1,6 @@
 # Cutkind
 
-Cutkind is a local-first desktop editor for vertical and landscape video. The
+Cutkind is a local-first editor for vertical and landscape video. The native [Android](android/README.md) and [iPhone and iPad](ios/README.md) apps build independently. Each platform has its own project format. The
 Apple Silicon build opens media directly from disk and exports MP4, MOV, MKV and WebM
 without an account, internet connection or watermark.
 
@@ -29,6 +29,33 @@ search path for that installation. The resulting development app depends on the
 locally installed libraries. Use `-DBUILD_TESTING=OFF` for a build without
 the UI test driver.
 
+To run the Mac editor from Xcode, use the same MLT environment and a separate
+build directory. Select the **Cutkind** scheme and **My Mac**, then press **Run**.
+
+```sh
+cmake -S . -B build-xcode -G Xcode -DCMAKE_XCODE_GENERATE_SCHEME=ON -DCMAKE_PREFIX_PATH="$(brew --prefix)"
+open build-xcode/Cutkind.xcodeproj
+```
+
+The Mac Xcode project defaults to the host's major and minor macOS version
+when first configured, so a newer SDK does not prevent local launches.
+Use `-DCMAKE_OSX_DEPLOYMENT_TARGET=27.2` to set an explicit minimum.
+
+## Motion graphics
+
+Open **Graphics** at the playhead to add a title or two-line lower third. Scrub the graphic’s frame control to key position, scale, rotation, opacity and mask size. **Safe margins** shows 5% and 10% guides in the preview only. See [Motion graphics](docs/MOTION-GRAPHICS.md) for a wipe and fade example.
+
+## Rhythm and templates
+
+- Select a video and choose **Speed ramp & freeze** in the Clip inspector. Set a 100% key at the start and a 200% key at the end for a gradual acceleration. Add intermediate keys to change direction. To hold a picture, select a source frame and choose **Freeze**. The default hold is one second. **Reset timing** removes the keys and hold.
+- Timing edits shift later clips in the same lane. On Mac, the matching sound and its lane follow while the picture and sound share the same source, trim, start and duration. Moved or separately trimmed sound stays independent. Other lanes, markers, adjustment layers and captions stay at their project times.
+- Click the marker icon at a beat or use **Beats** to place a grid from the playhead. For a track at 120 BPM, align the playhead with the first downbeat, add beats, then split the picture at the nearest marker. Markers also work with timeline snapping. They never appear in the exported movie.
+- Use **Add title**, select the title, and choose **Headline**, **Lower third** or **Editorial** in the inspector. **Caption format** takes a copy of your current caption formatting. Subsequent caption edits leave the title alone. **Original** keeps the classic Mac style.
+- In **Captions**, choose **Auto**, **None**, **Fade** or **Pop** for the whole caption track. Auto follows the existing Clean or Punch preset.
+- Open **Layers** to apply Black & white, Sepia or Negative across cuts. In Mac dropdowns the current choice stays bold as you move the rose highlight with the pointer or arrow keys. Click or press Return to select it. Choose the start, exclusive end and amount, then add the layer. Click its timeline bar to edit or remove it. **Reuse here** copies those settings at the playhead. Layers affect the picture beneath titles and captions.
+
+On iPhone and iPad open the metronome menu. Android has **Speed**, **Markers**, **Titles** and **Layers** in the clip tools. Caption animation lives in **Captions** on all three apps. See [timing and preset details](docs/RHYTHM.md).
+
 ## Local captions
 
 If the Captions panel already shows a model, you can generate captions
@@ -44,10 +71,23 @@ open build/Cutkind.app
 ```
 
 Open **Captions**, then choose **Generate captions** to transcribe the edited
-timeline audio. Select a caption in the list or timeline, edit its text and
-start and end frames, and choose **Apply**. **Clean** uses white text on a dark
+timeline audio. Click a word in the caption list and type the correction.
+Press **Return** or click **Apply** to save, **Shift–Return** for a line break,
+or **Escape** to discard the correction. Clicking a different line saves the
+previous correction. Click the timestamp to select the whole caption. You
+can also select a caption on the timeline and edit its text and frame numbers
+below the list. **Clean** uses white text on a dark
 panel. **Punch** animates in on a rose panel. **Show on video** controls both
-preview and caption burn-in for all video formats. SRT import and export are also available.
+preview and caption burn-in for all video formats.
+
+Choose **Captions → Format…** to style every caption in the project. Pick
+**System**, **Serif** or **Mono**, set the size from 50% to 200%, and choose
+a text color. Switch **Background** off for text alone, or choose its color.
+Select **Top**, **Middle** or **Bottom** and **Left**, **Center** or **Right**.
+Click a color swatch or enter a hex color such as `#ffdc40`. Clear a color
+field to follow the preset. **Apply** saves one undoable change. **Reset
+formatting** restores the current preset’s defaults. SRT files carry text
+and timing only. The project and rendered videos keep the formatting.
 
 Setup downloads the model once. You can launch the rebuilt app from Finder
 and transcribe offline. For other languages, choose a local multilingual
@@ -107,6 +147,13 @@ for `whisper-cli` on `PATH`.
    the expand icon beside **16:9**. Press **Esc** or click **Back to editor**
    to restore the panels. Expanding the preview leaves the project unchanged.
 3. Scrub the ruler, select a clip, and choose **Split** to cut at the playhead.
+   Right-click a timeline clip and choose **Split track here** to cut just that
+   clip at the pointer. Move the pointer or use the arrow keys to highlight
+   a command. The active row shows dark text and an icon on a rose background.
+   **Extract audio to audio track** moves embedded sound
+   to a free audio track at the same time. When the sound is already there,
+   **Show extracted audio** selects it. Choose **Add transition** at a touching
+   cut, or **Transition to next clip** when only the following cut is available.
    **Add title** adds a title at the playhead. Edit its text in the Inspector.
 4. Open **Edit** in the timeline to duplicate a clip, ripple delete it, or trim
    either edge to the playhead. Duplication, ripple deletion and speed changes
@@ -212,7 +259,40 @@ clip thumbnails are unavailable, **Transitions** uses two built-in photos so
 you can preview styles even with one clip. These photos stay in the browser.
 The monitor shows the actual timeline, including trims and other layers.
 
-### Sound fades and effects
+### Color correction & grading
+
+Select a video or still and open **Inspector → Effects → Color correction & grading**.
+The preview isolates the selected clip at the playhead, before captions and transitions.
+Turn **Exposure (EV)** to change exposure by up to three stops in either direction.
+On **White balance**, move right for warmer whites, left for cooler whites, up for magenta
+or down for green. The sliders let you set the same values precisely.
+
+Use the **RGB histogram** to check how much of each channel falls near black
+or white. The **Luma waveform** plots brightness by horizontal position, with
+black at the bottom. Both scopes update with the sampled frame as you edit.
+
+**Import LUT** accepts standard 3D `.cube` files with 2–65 points per axis,
+a 0–1 input domain and a maximum size of 16 MiB. Cutkind stores the table
+as 8-bit RGB in the project, clamps values outside SDR and interpolates
+between samples. **LUT mix** controls the look after exposure and white balance.
+
+Choose **Shadows**, **Midtones** or **Highlights** to weight the grade by the
+original brightness. Choose **Ellipse** or **Rectangle** to restrict it further.
+Center and dimensions are percentages of the framed canvas measured from the
+top left. **Feather** softens the inside edge. **Invert mask** selects the outside.
+One static grade applies throughout a clip. **Apply** saves it as one undoable
+edit. **Reset** followed by **Apply** removes it. Graded clips require Mac
+project version 12 or later.
+
+### Clip volume, sound fades and effects
+
+Drag the horizontal line under an audio clip’s name up to raise its volume
+or down to lower it. The percentage appears as you drag. Release to apply
+the change to that clip. **Undo** reverses the whole drag. The range is 0%
+(silent) to 400%, with 100% at the original level. For a precise boost,
+enter a value such as 250 in **Inspector → Clip → Volume %** and click
+**Apply**. Lower it if louder passages distort. Drag the name to move the
+clip or its edges to trim it.
 
 Select the sound clip on A1 or another audio track. Under **Inspector → Clip**,
 enter **Fade in (s)** or **Fade out (s)** beside Volume and click **Apply**.
@@ -228,6 +308,16 @@ Under **Effects → Add sound effect**, try **Slapback** for a single short echo
 **Room** for several early reflections, or **Telephone** to narrow the voice
 band. **Flanger**, **Phaser** and **Frequency shift** add modulation or shift the
 spectrum. Sound fades run after the effects, so reflections fade out too.
+
+### Audio mixer
+
+Select a clip with sound and open **Audio mixer** in the Clip inspector. Choose the track and submix at the top. Projects with mixer settings use version 13 or later.
+
+Track volume, keyframe volume and bus levels each range from 0% to 100% and multiply the clip level. Set a key at the playhead or choose a frame, adjust **Keyframe volume** and press **Set key**. The level changes linearly between keys and holds the nearest value outside them. Keys stay at their timeline frames when you move, trim or split clips. Track fades span the first and last 0–300 frames of the track, including gaps. Clip fades still work independently.
+
+Tracks start on **Direct**. Route voice tracks to **Dialogue**, background tracks to **Music**, and sound effects to **Effects**. Each bus fader changes all tracks routed to that bus. Set **Duck music by** to 75% to leave music at a quarter of its level while dialogue is active. Ducking starts three frames before activity and releases over nine frames. It responds to signal level, so loud background sounds on Dialogue can also trigger it.
+
+**Noise reduction** uses a soft gate to lower background sound in quiet passages. **Speech cleanup** adds at least 60% gating and compresses loud voice peaks. Both are off by default. Analysis runs locally and can take time on long clips. **Apply** saves the mixer changes as one undoable edit.
 
 ### Effects
 
@@ -273,8 +363,8 @@ animation in reverse. Set either length to zero to skip that edge.
 The effects library, clip animations and layer blend modes require format
 version 6 or later. Separate streams require version 7. Independent embedded
 sound fades and non-linear audio transitions require version 9. Projects with
-hidden video or title tracks or muted audio tracks use version 10. Cutkind can
-still open versions 1–9. When opening or recovering an older project, Cutkind
+hidden video or title tracks or muted audio tracks require version 10 or later.
+Custom caption formatting requires version 11. Speed keys, freezes, markers, styled titles, explicit caption animations and adjustment layers require version 15. Clip volume above 200% requires version 16. Earlier projects still open and keep their original defaults. When opening or recovering an older project, Cutkind
 checks available videos for sound so new placements can use separate tracks.
 Existing timeline clips keep their original sound.
 Use **Save As…** to keep a separate copy for older builds.

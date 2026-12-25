@@ -1,0 +1,17 @@
+{
+  "visible": true,
+  "preset": "Clean",
+  "format": {
+    "font": "Mono",
+    "size": 120,
+    "textColor": "#00ff00",
+    "background": false,
+    "backgroundColor": "#ff0000",
+    "position": "Top",
+    "alignment": "Left"
+  },
+  "cues": [
+    {"id":"E6F95222-B938-4435-A732-4D1C2D9C4F05","start":5,"frames":10,"text":"Hello"},
+    {"id":"58AA730D-AC39-48BC-9232-272D01CE0435","start":15,"frames":10,"text":"Next"}
+  ]
+}

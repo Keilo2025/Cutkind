@@ -9,9 +9,12 @@ ColumnLayout {
     required property EffectBrowser browser
     required property color muted
     property bool visual: selectedClip.kind !== "Audio"
-    property bool speedSupported: selectedClip.kind === "Video" || selectedClip.kind === "Audio"
+    property bool speedSupported: !selectedClip.hasTiming && (selectedClip.kind === "Video" || selectedClip.kind === "Audio")
+    signal editTiming()
     property bool imageAdjustmentsSupported: selectedClip.kind === "Video" || selectedClip.kind === "Image"
     readonly property bool canCrossfade: editor.crossfadeLimit > 0
+    readonly property bool grading: gradeDialog.visible
+    GradeDialog { id: gradeDialog }
     property var framing: ({})
     property point panLimits
     spacing: 7
@@ -111,7 +114,7 @@ ColumnLayout {
                             : qsTr("Audio crossfade")) + qsTr(" (fr)")
         visible: panel.canCrossfade
     }
-    ComboBox {
+    CutComboBox {
         id: soundStyle
         objectName: "audioTransition"
         visible: panel.canCrossfade && !panel.visual
@@ -161,7 +164,7 @@ ColumnLayout {
         Layout.fillWidth: true
         visible: panel.canCrossfade && panel.visual && !!panel.selectedClip.crossfade
         FieldLabel { text: qsTr("Picture easing") }
-        ComboBox {
+        CutComboBox {
             id: curve
             Layout.fillWidth: true
             model: panel.browser.curves
@@ -182,6 +185,15 @@ ColumnLayout {
         }
     }
 
+    CutButton {
+        objectName: "openEffectTiming"
+        visible: panel.selectedClip.kind === "Video"
+        Layout.fillWidth: true
+        text: qsTr("Speed ramp & freeze…")
+        toolIcon: "speed"
+        selected: !!panel.selectedClip.hasTiming
+        onClicked: panel.editTiming()
+    }
     Section { text: panel.visual ? qsTr("Clip fades") : qsTr("Audio fades") }
     GridLayout {
         columns: 2
@@ -201,7 +213,7 @@ ColumnLayout {
             Accessible.name: qsTr("Fade out length in frames")
         }
     }
-    ComboBox {
+    CutComboBox {
         id: transition
         objectName: "edgeStyle"
         visible: panel.visual
@@ -235,7 +247,7 @@ ColumnLayout {
     }
 
     Section { text: qsTr("Layer blend mode"); visible: panel.visual }
-    ComboBox {
+    CutComboBox {
         id: blend
         objectName: "blendMode"
         Layout.fillWidth: true
@@ -249,6 +261,13 @@ ColumnLayout {
         ToolTip.text: qsTr("Combine this clip with the picture on the tracks below.")
     }
 
+    CutButton {
+        objectName: "colorGrade"
+        text: panel.selectedClip.graded ? qsTr("Edit color grade") : qsTr("Color correction & grading")
+        Layout.fillWidth: true
+        visible: panel.imageAdjustmentsSupported
+        onClicked: gradeDialog.open()
+    }
     Section { text: qsTr("Image adjustments"); visible: panel.imageAdjustmentsSupported }
     GridLayout {
         visible: panel.imageAdjustmentsSupported
@@ -305,7 +324,7 @@ ColumnLayout {
     }
 
     Section { text: qsTr("Crop & reframe"); visible: panel.visual }
-    ComboBox {
+    CutComboBox {
         id: scaleMode
         visible: panel.visual
         Layout.fillWidth: true

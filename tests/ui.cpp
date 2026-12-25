@@ -12,6 +12,9 @@
 #include <QFileInfo>
 #include <QFileOpenEvent>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QLocale>
 #include <QMimeData>
@@ -70,6 +73,64 @@ bool waitFor(const std::function<bool()> &condition, int timeout)
     while (!condition() && timer.elapsed() < timeout)
         QTest::qWait(20);
     return condition();
+}
+
+void checkAdjustmentPicker(QQuickWindow *window, const QDir &dir)
+{
+    auto *box = item(window, "adjustmentEffect");
+    // Sample the rendered glyphs, excluding the border and separating the arrow from the label.
+    const auto checkInk = [&](QQuickItem *control, bool activeRow) {
+        const auto shot = window->grabWindow();
+        const auto scale = shot.devicePixelRatio();
+        const auto rect = control->mapRectToScene(control->boundingRect().adjusted(4, 4, -4, -4));
+        const auto pixels = QRectF(rect.topLeft() * scale, rect.size() * scale).toRect();
+        const auto bg = shot.pixelColor(pixels.left(), pixels.center().y());
+        check(activeRow ? bg.red() > 190 && bg.green() < bg.red() - 30 : qGray(bg.rgb()) < 100,
+              "Expected a rose highlight and a dark dropdown field.");
+        int label = 0, arrow = 0;
+        for (int y = pixels.top(); y <= pixels.bottom(); ++y) {
+            for (int x = pixels.left(); x <= pixels.right(); ++x) {
+                int &contrast = x < pixels.right() - 24 * scale ? label : arrow;
+                contrast = qMax(contrast, qAbs(qGray(shot.pixel(x, y)) - qGray(bg.rgb())));
+            }
+        }
+        check(label > 100 && (activeRow || arrow > 100), "Dropdown label or arrow blends into its background.");
+    };
+    checkInk(box, false);
+    click(window, "adjustmentEffect");
+    auto *popup = box->property("popup").value<QObject *>();
+    auto *list = popup ? popup->property("contentItem").value<QQuickItem *>() : nullptr;
+    check(list && list->isVisible(), "Adjustment effect list did not open.");
+    window->grabWindow().save(dir.filePath("adjustment-picker.png"));
+    checkInk(box, false);
+    const auto highlighted = [&](int index) {
+        check(waitFor([&] { return box->property("highlightedIndex").toInt() == index; }, 1000),
+              "Wrong highlighted adjustment effect.");
+        auto *row = list->property("currentItem").value<QQuickItem *>();
+        check(row, "Missing adjustment row.");
+        checkInk(row, true);
+        return row;
+    };
+    highlighted(0);
+    QTest::keyClick(window, Qt::Key_Down);
+    auto *sepia = highlighted(1);
+    QTest::keyClick(window, Qt::Key_Up);
+    highlighted(0);
+    const auto point = sepia->mapToScene(sepia->boundingRect().center()).toPoint();
+    QTest::mouseMove(window, point);
+    highlighted(1);
+    QTest::mousePress(window, Qt::LeftButton, {}, point);
+    highlighted(1);
+    QTest::mouseRelease(window, Qt::LeftButton, {}, point);
+    check(waitFor([&] { return !popup->property("visible").toBool(); }, 1000)
+              && box->property("currentText") == "Sepia" && item(window, "adjustmentAmount")->property("value") == 85,
+          "Clicking Sepia did not apply its default amount.");
+    click(window, "adjustmentEffect");
+    highlighted(1);
+    QTest::keyClick(window, Qt::Key_Up);
+    QTest::keyClick(window, Qt::Key_Return);
+    check(box->property("currentText") == "Black & white" && item(window, "adjustmentAmount")->property("value") == 100,
+          "Keyboard selection did not restore Black & white.");
 }
 
 QObject *named(QQuickWindow *window, const char *name)
@@ -139,6 +200,41 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
     };
     try {
         check(window && QTest::qWaitForWindowExposed(window), "The editor window did not open.");
+        if (mode == "graphics") {
+            editor.addTitle();
+            click(window, "graphicsButton");
+            item(window, "graphicText")->setProperty("text", "Maya Chen");
+            click(window, "graphicGuides");
+            const auto spin = [&](const QString &name, int value) {
+                auto *control = item(window, name);
+                control->setProperty("value", value);
+                QMetaObject::invokeMethod(control, "valueModified");
+            };
+            spin("graphicFrame", 15);
+            spin("graphicValue_x", 25);
+            const auto sample = item(window, "graphicPreview");
+            check(waitFor([&] { return sample->property("status").toInt() == 1; }, 5000),
+                  "Graphic sample did not load.");
+            QTest::qWait(150);
+            const auto shot = window->grabWindow();
+            shot.save(dir.filePath("graphics.png"));
+            const auto point = sample->mapToScene({sample->width() * .75, sample->height() * .8});
+            check(shot.pixelColor((point * shot.devicePixelRatio()).toPoint()).red() < 45,
+                  "Expected the lower third panel over the sample.");
+            click(window, "applyGraphic");
+            const auto graphic = editor.graphicAtPlayhead();
+            check(graphic["text"] == "Maya Chen" && editor.position() == 15
+                  && graphic["keys"].toList().size() == 2
+                  && editor.graphicPose(graphic, 15)["x"].toInt() == 25, "Could not key a graphic.");
+            editor.undo();
+            check(editor.graphicAtPlayhead()["text"].toString().isEmpty(), "Undo did not remove graphic.");
+            editor.redo();
+            check(editor.graphicAtPlayhead() == graphic, "Redo did not restore graphic.");
+            click(window, "graphicsButton");
+            check(item(window, "graphicText")->property("text").toString() == "Maya Chen",
+                  "Graphic text did not reopen.");
+            return 0;
+        }
         if (mode == "finder-save") {
             const auto document = url("Save test #1.cutkind");
             const auto path = document.toLocalFile();
@@ -223,6 +319,68 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(editor.dirty() && editor.projectUrl() == second && editor.vertical(),
                   "Cancel lost edits when opening a project from Finder.");
             // Leave the autosave for the next launch.
+            return 0;
+        }
+        if (mode == "rhythm") {
+            window->resize(1440, 1000);
+            editor.importMedia({url("source.mp4")});
+            editor.appendAsset(0);
+            check(editor.duration() == 60 && editor.clips().size() == 2, "Missing original picture and sound.");
+            const auto id = editor.selection()["id"].toString();
+            QTest::qWait(120);
+            click(window, "openTiming");
+            click(window, "setSpeedKey");
+            click(window, "timingEnd");
+            item(window, "speedPercent")->setProperty("value", 200);
+            click(window, "setSpeedKey");
+            item(window, "speedOffset")->setProperty("value", 30);
+            item(window, "freezeLength")->setProperty("value", 15);
+            click(window, "setFreeze");
+            check(editor.duration() == 57 && editor.sourceOffset(36) == 30
+                      && editor.selection()["speedKeys"].toList().size() == 2
+                      && editor.selection().contains("matchingAudio"), "Timing did not follow the matching audio.");
+            window->grabWindow().save(dir.filePath("timing.png"));
+            click(window, "closeTiming");
+            editor.seek(3);
+            click(window, "openBeats");
+            click(window, "addBeats");
+            check(editor.markers() == QVariantList({3, 18, 33, 48}), "Wrong 120 BPM beat grid.");
+            editor.seek(17);
+            click(window, "openBeats");
+            click(window, "splitAtMarker");
+            check(editor.position() == 18 && editor.selection()["frames"] == 39 && editor.sourceOffset(30) == 30,
+                  "A split at a marker did not preserve the speed ramp.");
+            editor.undo();
+            editor.select(id);
+            editor.seek(12);
+            click(window, "openAdjustments");
+            checkAdjustmentPicker(window, dir);
+            item(window, "adjustmentEnd")->setProperty("value", 45);
+            click(window, "applyAdjustment");
+            check(editor.adjustments().size() == 1 && editor.adjustments().first().toMap()["end"] == 45,
+                  "Missing time-bounded layer.");
+            editor.seek(8);
+            editor.addTitle();
+            editor.editSelection(8, 0, 14, 3, 100, "Cutkind");
+            const auto title = editor.selection()["id"].toString();
+            check(QMetaObject::invokeMethod(item(window, "titleStyle"), "activated", Q_ARG(int, 1))
+                      && editor.selection()["titleStyle"] == "Headline", "Title preset did not apply.");
+            click(window, "captionsPanel");
+            check(QMetaObject::invokeMethod(item(window, "captionAnimation"), "activated", Q_ARG(int, 2))
+                      && editor.captionAnimation() == "Fade", "Missing animated captions.");
+            editor.undo();
+            check(editor.captionAnimation() == "Auto", "Undo did not restore automatic animation.");
+            editor.redo();
+            const auto file = url("timed.cutkind");
+            check(editor.saveProject(file) && editor.openProject(file), "Could not reopen timed project.");
+            editor.select(title);
+            check(editor.selection()["titleStyle"] == "Headline" && editor.captionAnimation() == "Fade"
+                      && editor.adjustments().size() == 1 && editor.markers().size() == 4, "Lost templates or markers.");
+            editor.select(id);
+            editor.resetTiming();
+            check(editor.duration() == 60 && !editor.selection()["hasTiming"].toBool(), "Reset did not restore timing.");
+            editor.undo();
+            check(editor.duration() == 57, "Undo lost the ramp.");
             return 0;
         }
         if (mode == "clip-framing") {
@@ -942,8 +1100,35 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                 check(item(window, "captionModelStatus")->property("text").toString().contains("whisper.cpp"),
                       "The panel should identify the missing transcription tool before asking for a model.");
             click(window, "addCaption");
-            click(window, "captionCue0");
             const auto first = editor.captions().first().toMap();
+            auto line = item(window, "captionLine0");
+            const auto point = line->mapToScene({2, line->height() / 2}).toPoint();
+            QTest::mouseClick(window, Qt::LeftButton, {}, point);
+            check(line->hasActiveFocus() && line->property("cursorPosition").toInt() == 0,
+                  "One click at the start of a caption did not place the caret there.");
+            press(Qt::Key_J);
+            press(Qt::Key_Space);
+            press(Qt::Key_Delete);
+            check(line->property("text") == "j ew caption" && !editor.playing()
+                      && item(window, "captionText")->property("text") == line->property("text")
+                      && editor.captions().first().toMap() == first,
+                  "Editing inline triggered a shortcut or lost the draft.");
+            const auto list = item(window, "captionList");
+            for (int row = 0; row < 6; ++row) {
+                QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+                press(Qt::Key_A);
+            }
+            check(line->property("text").toString().count('\n') == 6 && waitFor([&] {
+                const auto caret = line->property("cursorRectangle").toRectF();
+                const auto bottom = line->mapToItem(list, caret.bottomLeft()).y();
+                return bottom >= caret.height() && bottom <= list->height();
+            }, 1500), "Typing line breaks moved the cursor out of the caption list.");
+            press(Qt::Key_Escape);
+            check(line->property("text") == first.value("text") && !line->hasActiveFocus(),
+                  "Escape did not discard the inline correction.");
+            window->resize(1260, 1000); // Show both lines above the frame fields.
+            QTest::qWait(70);
+            click(window, "captionTime0");
             copy();
             editor.seek(80);
             paste();
@@ -952,6 +1137,33 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                       && cues.last().toMap().value("text") == first.value("text")
                       && cues.last().toMap().value("start") == 80 && cues.last().toMap().value("end") == 140,
                   "The copied caption did not retain its content and duration.");
+            click(window, "captionLine0");
+            check(item(window, "captionLine0")->hasActiveFocus() && editor.position() == 0,
+                  "Clicking an unselected line did not focus it and seek.");
+            QTest::keySequence(window, QKeySequence::SelectAll);
+            press(Qt::Key_H);
+            press(Qt::Key_I);
+            press(Qt::Key_Return);
+            auto corrected = first;
+            corrected["text"] = "hi";
+            check(editor.captions().first().toMap() == corrected && editor.captions().last() == cues.last(),
+                  "Return did not correct just the clicked caption.");
+            editor.undo();
+            check(editor.captions() == cues, "One undo did not restore the caption and its timing.");
+            QTest::qWait(70);
+            click(window, "captionLine0");
+            QTest::keySequence(window, QKeySequence::SelectAll);
+            press(Qt::Key_H);
+            press(Qt::Key_I);
+            click(window, "captionLine1");
+            check(editor.captions().first().toMap() == corrected && item(window, "captionLine1")->hasActiveFocus()
+                      && item(window, "captionText")->property("text") == cues.last().toMap()["text"],
+                  "Switching lines lost the correction or the next cursor.");
+            press(Qt::Key_Escape);
+            editor.undo();
+            click(window, "captionTime1");
+            check(editor.position() == 80 && window->property("selectedCaption") == cues.last().toMap()["id"],
+                  "Clicking a timestamp did not select the whole caption.");
             press(Qt::Key_Backspace);
             check(editor.captions().size() == 1 && editor.captions().first().toMap() == first
                       && editor.clips() == clips, "Deleting a pasted caption affected other items.");
@@ -1135,6 +1347,120 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                   "Target track is outside the timeline viewport.");
             return scroller->mapToScene({x, y}).toPoint();
         };
+        if (mode == "clip-menu") {
+            QFile fixture(dir.filePath("clip-menu.json"));
+            check(fixture.open(QIODevice::ReadOnly), "Missing clip menu fixture.");
+            const auto data = QJsonDocument::fromJson(fixture.readAll()).object();
+            const int cut = data["cut"].toInt();
+            const auto openMenu = [&](int frame, int track) {
+                QTest::qWait(80);
+                QTest::mouseClick(window, Qt::RightButton, {}, trackPoint(frame, track));
+                QTest::qWait(100);
+                check(item(window, "contextSplit")->isVisible(), "Missing the timeline context menu.");
+            };
+            editor.importMedia({url("with-audio.mp4"), url("bed.wav")});
+            editor.appendAsset(0);
+            check(editor.duration() == data["frames"].toInt(), "Wrong test video duration.");
+            openMenu(cut, 1);
+            click(window, "contextAudio");
+            check(editor.selection()["kind"] == "Audio" && editor.clips().size() == 2,
+                  "Showing existing sound duplicated it.");
+            editor.remove();
+            editor.appendAsset(1);
+            openMenu(cut, 1);
+            click(window, "contextAudio");
+            check(editor.selection()["track"] == 4 && editor.selection()["frames"] == data["frames"].toInt()
+                  && editor.clips().size() == 3, "Extraction did not find an empty audio track.");
+            editor.undo();
+            check(editor.clips().size() == 2 && editor.tracks().size() == 4, "Undo left a partial extraction.");
+            editor.redo();
+            openMenu(cut, 1);
+            click(window, "contextSplit");
+            check(editor.selection()["start"] == cut && editor.selection()["frames"] == data["tail"].toInt()
+                  && editor.clips().size() == 4, "Split used the wrong clip or position.");
+            openMenu(cut + 6, 1);
+            check(window->grabWindow().save(dir.filePath("clip-menu.png")), "Missing clip menu screenshot.");
+            click(window, "contextTransition");
+            click(window, "pick_" + data["transition"].toString());
+            check(editor.selection()["start"] == data["incomingStart"].toInt()
+                  && editor.selection()["crossfade"] == data["overlap"].toInt(), "Wrong transition timing.");
+            openMenu(cut, 0);
+            check(!item(window, "contextAudio")->isVisible(), "Extraction appeared on an audio track.");
+            const auto duplicate = item(window, "contextDuplicate");
+            const auto split = item(window, "contextSplit");
+            const auto center = [](QQuickItem *row) { return row->mapToScene(row->boundingRect().center()).toPoint(); };
+            const auto checkHighlight = [&](QQuickItem *row) {
+                check(row->property("highlighted").toBool(), "Wrong highlighted clip action.");
+                const auto image = window->grabWindow();
+                const auto scale = image.devicePixelRatio();
+                const auto background = qGray(image.pixel((row->mapToScene({4, row->height() / 2}) * scale).toPoint()));
+                check(background > 125, "Highlighted action does not stand out from the dark menu.");
+                // Check the rendered icon and label separately, including any opacity applied by the style.
+                const auto content = row->property("contentItem").value<QQuickItem *>();
+                check(content && content->childItems().size() == 2, "Missing clip action icon or label.");
+                for (const auto child : content->childItems()) {
+                    const auto bounds = child->mapRectToScene(child->boundingRect());
+                    const auto pixels = QRectF(bounds.topLeft() * scale, bounds.size() * scale).toRect();
+                    int contrast = 0;
+                    for (int y = pixels.top(); y <= pixels.bottom(); ++y)
+                        for (int x = pixels.left(); x <= pixels.right(); ++x)
+                            contrast = qMax(contrast, qAbs(qGray(image.pixel(x, y)) - background));
+                    check(contrast > 100, "Highlighted clip action icon or label blends into the background.");
+                }
+            };
+            const auto hover = [&](QQuickItem *row) {
+                QTest::mouseMove(window, center(row));
+                check(waitFor([&] { return row->property("highlighted").toBool(); }, 1000), "Menu hover missed the target.");
+                checkHighlight(row);
+            };
+            hover(duplicate);
+            const auto menu = duplicate->parentItem()->parentItem();
+            const auto bounds = menu->mapRectToScene(menu->boundingRect());
+            const auto image = window->grabWindow();
+            const auto scale = image.devicePixelRatio();
+            check(image.copy(QRectF(bounds.topLeft() * scale, bounds.size() * scale).toRect()).save(dir.filePath("clip-highlight.png")),
+                  "Missing highlighted menu screenshot.");
+            QTest::keyClick(window, Qt::Key_Up);
+            checkHighlight(split);
+            QTest::mousePress(window, Qt::LeftButton, {}, center(split));
+            checkHighlight(split);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, center(split));
+            QTest::qWait(70);
+            openMenu(cut + 6, 0);
+            hover(item(window, "contextTransition"));
+            click(window, "contextTransition");
+            click(window, "contextJoin_equalPower");
+            check(editor.selection()["mixStyle"] == "equalPower", "Audio menu did not apply the join.");
+            // Combined projects predate automatic separation. Only sound settings
+            // belong on the new track, even when the picture has been reframed.
+            cutkind::Project legacy;
+            legacy.assets = {{dir.filePath("with-audio.mp4"), cutkind::Kind::Video, 60}};
+            cutkind::Clip original{cutkind::newId(), 0, 1, 6, 3, 48, 72};
+            original.effects.fill = true;
+            original.effects.soundIn = 4;
+            original.effects.stack = {{"mono", 100}, {"echo", 30}};
+            legacy.clips = {original};
+            QString error;
+            const auto path = url("combined-menu.cutkind");
+            check(legacy.save(path.toLocalFile(), error) && editor.openProject(path), "Invalid combined clip.");
+            openMenu(18, 1);
+            click(window, "contextAudio");
+            const auto audio = editor.selection();
+            check(audio["kind"] == "Audio" && audio["volume"] == 72 && audio["audioIn"] == 4
+                      && audio["in"] == 3 && audio["start"] == 6 && audio["frames"] == 48
+                      && audio["stack"].toList().value(0).toMap()["id"] == "echo",
+                  "Extraction lost trim, volume, fade or sound effects.");
+            editor.select(original.id);
+            check(editor.selection()["supportsAudio"] == false && editor.selection()["fill"] == true
+                      && editor.selection()["stack"].toList().value(0).toMap()["id"] == "mono",
+                  "Extraction changed the picture or left embedded sound playing.");
+            const auto separated = url("extracted-menu.cutkind");
+            check(editor.saveProject(separated) && editor.openProject(separated) && editor.clips().size() == 2,
+                  "Could not reopen extracted audio.");
+            editor.discardRecovery();
+            QTextStream(stdout) << "Clip context menu, stream routing, undo and joins passed." << Qt::endl;
+            return 0;
+        }
         if (mode == "track-visibility") {
             editor.importMedia({url("with-audio.mp4")});
             editor.appendAsset(0);
@@ -1269,8 +1595,56 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                         editor.undo();
                     }
                 }
-                editor.select(clips[1].toMap()["id"].toString());
-                editor.editSelection(0, 0, 30, 0, 50, {});
+                QFile fixture(dir.filePath("volume-line.json"));
+                check(fixture.open(QIODevice::ReadOnly), "Missing volume fixture.");
+                const auto data = QJsonDocument::fromJson(fixture.readAll()).object();
+                const auto audio = clips[1].toMap();
+                const auto lineName = "volumeLine-" + audio["id"].toString();
+                check(data["fps"].toInt() == cutkind::fps && editor.duration() == data["frames"].toInt()
+                          && audio["volume"] == data["initial"].toInt(), "Unexpected audio fixture.");
+                const auto before = editor.position();
+                for (const QJsonValue v : data["drags"].toArray()) {
+                    QTest::qWait(60);
+                    auto line = item(window, lineName);
+                    const auto point = line->mapToScene({line->width() / 2, line->height() / 2}).toPoint();
+                    const auto delta = QPoint(8, v["dy"].toInt());
+                    const auto old = editor.clips();
+                    QTest::mouseMove(window, point);
+                    QTest::mousePress(window, Qt::LeftButton, {}, point);
+                    QTest::mouseMove(window, point + delta / 2, 20);
+                    QTest::mouseMove(window, point + delta, 20);
+                    check(editor.clips() == old, "Volume drag committed before release.");
+                    QTest::mouseRelease(window, Qt::LeftButton, {}, point + delta);
+                    QTest::qWait(60);
+                    auto changed = audio;
+                    changed["volume"] = v["volume"].toInt();
+                    check(editor.clips() == QVariantList{clips.first(), changed} && editor.position() == before
+                              && item(window, "volumeField")->property("value") == changed["volume"],
+                          "Line did not adjust only this clip's volume or update the inspector.");
+                    editor.undo();
+                    check(editor.clips() == old, "One undo did not restore the volume.");
+                    editor.redo();
+                    check(editor.clips().last() == changed, "Redo did not restore the adjusted volume.");
+                }
+                editor.select(audio["id"].toString());
+                check(editor.saveProject(saved), "Could not save the dragged volume.");
+                auto volume = item(window, "volumeField");
+                volume->setProperty("value", 200);
+                check(QMetaObject::invokeMethod(volume, "increase") && volume->property("value") == 201,
+                      "The Inspector plus button stopped at 200%.");
+                volume->setProperty("value", 400);
+                click(window, "applyClip");
+                check(editor.selection()["volume"] == 400, "Could not apply 400% in the Inspector.");
+                editor.relink(0, url("volume-source.mp4"));
+                const auto boosted = url("volume.cutkind");
+                check(editor.saveProject(boosted) && editor.openProject(boosted)
+                          && editor.clips().last().toMap()["volume"] == 400, "Reopening lost clip gain.");
+                editor.exportVideo(folder, "volume.mp4");
+                check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.status().contains("Exported"),
+                      "Failed to export 400% clip volume.");
+                check(editor.openProject(saved), "Could not restore the split project.");
+                editor.select(audio["id"].toString());
+                editor.trimClip(audio["id"].toString(), -30, false, 0);
                 check(editor.clips().first() == clips.first() && editor.selection()["frames"] == 30,
                       "Trimming audio changed the picture.");
                 check(editor.saveProject(saved) && editor.openProject(saved), "Could not reopen the independent trim.");
@@ -1638,11 +2012,11 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             const auto start = first.value("start").toInt() + 8;
             const auto corrected = QStringLiteral("Ask what you can do.");
             QTest::qWait(100); // Let the caption list lay out after the transcription progress row closes.
-            click(window, "captionCue0");
+            click(window, "captionLine0");
             check(item(window, "captionPanelContent")->property("selectedId").toString() == first.value("id").toString(),
                   "Clicking a caption did not select it in the editor.");
-            auto input = item(window, "captionText");
-            input->forceActiveFocus();
+            auto input = item(window, "captionLine0");
+            check(input->hasActiveFocus(), "Generated caption text was not editable after one click.");
             input->setProperty("text", QStringLiteral("Ask what you"));
             input->setProperty("cursorPosition", 12);
             QTest::keyClick(window, Qt::Key_Space);
@@ -1663,6 +2037,31 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             style->forceActiveFocus();
             QTest::keyClick(window, Qt::Key_Down);
             check(editor.captionStyle() == int(cutkind::CaptionStyle::Punch), "Could not choose Punch captions.");
+            const auto defaults = editor.captionFormat();
+            click(window, "formatCaptions");
+            item(window, "captionFont")->setProperty("currentIndex", 2);
+            item(window, "captionSize")->setProperty("value", 120);
+            item(window, "captionTextColor")->setProperty("text", "#00ff00");
+            item(window, "captionPosition")->setProperty("currentIndex", 0);
+            item(window, "captionAlignment")->setProperty("currentIndex", 0);
+            click(window, "captionBackground");
+            QTest::qWait(100);
+            check(window->grabWindow().save(dir.filePath("caption-format.png")), "Missing format screenshot.");
+            click(window, "applyCaptionFormat");
+            const auto custom = editor.captionFormat();
+            check(custom.value("font") == "Mono" && custom.value("size").toInt() == 120
+                      && custom.value("textColor") == "#00ff00" && !custom.value("background").toBool()
+                      && custom.value("position") == "Top" && custom.value("alignment") == "Left",
+                  "Caption formatting did not apply.");
+            click(window, "undo");
+            check(editor.captionFormat() == defaults, "Caption formatting undo failed.");
+            click(window, "redo");
+            check(editor.captionFormat() == custom, "Caption formatting redo failed.");
+            click(window, "exportVideo");
+            chooseExportFolder("captions-formatted");
+            check(waitFor([&] { return !editor.exporting(); }, 80000)
+                      && QFile::exists(dir.filePath("captions-formatted.mp4")), "Styled caption export failed.");
+            click(window, "undo");
             click(window, "exportSrt");
             check(QFile::exists(dir.filePath("captions.srt")), "SRT export was missing.");
             click(window, "saveProject");
@@ -1719,6 +2118,22 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             editor.redo();
             check(item(window, "audioOut")->property("value") == 30, "Redo lost the sound fade.");
             window->grabWindow().save(dir.filePath("sound-level.png"));
+            const auto dry = editor.mixer();
+            click(window, "openMixer");
+            item(window, "mixBus")->setProperty("currentIndex", 2);
+            item(window, "trackGain")->setProperty("value", 80);
+            item(window, "mixKeyVolume")->setProperty("value", 65);
+            click(window, "mixSetKey");
+            window->grabWindow().save(dir.filePath("audio-mixer.png"));
+            click(window, "applyMixer");
+            const auto mixed = editor.mixer();
+            const auto row = mixed["tracks"].toMap().value("0").toMap();
+            check(row["bus"] == "music" && row["volume"] == 80 &&
+                  row["keys"].toList().value(0).toMap()["volume"] == 65, "Mixer controls did not apply.");
+            editor.undo();
+            check(editor.mixer() == dry, "Mixer Apply must undo as one edit.");
+            editor.redo();
+            check(editor.mixer() == mixed, "Redo lost track mix.");
             click(window, "effectsTab");
             item(window, "audioTransition")->setProperty("currentIndex", 1);
             click(window, "applyCrossfade");
@@ -1950,8 +2365,10 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             item(window, "imageBrightness")->setProperty("value", 30);
             item(window, "imageContrast")->setProperty("value", 25);
             item(window, "imageSaturation")->setProperty("value", -100);
-            const auto buttonY = adjustmentButton->mapToItem(viewport, {0, 0}).y();
-            viewport->setProperty("contentY", buttonY - 150);
+            // Map into the scrolling content, independent of the current scroll offset.
+            const auto content = viewport->property("contentItem").value<QQuickItem *>();
+            check(content, "Missing effects content.");
+            viewport->setProperty("contentY", adjustmentButton->mapToItem(content, {0, 0}).y() - 150);
             QTest::qWait(80);
             click(window, "applyImageAdjustments");
             check(editor.selection().value("brightness").toInt() == 30
@@ -1968,6 +2385,21 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(editor.selection().value("brightness").toInt() == 30, "Undo did not restore the adjustments.");
             click(window, "redo");
             check(editor.selection().value("brightness").toInt() == 0, "Redo did not restore the reset.");
+            viewport->setProperty("contentY", item(window, "colorGrade")->mapToItem(content, {0, 0}).y() - 120);
+            QTest::qWait(80);
+            click(window, "colorGrade");
+            auto exposure = item(window, "grade_ev");
+            QTest::mouseClick(window, Qt::LeftButton, {},
+                exposure->mapToScene({exposure->width() * .7, exposure->height() / 2}).toPoint());
+            QTest::qWait(120);
+            check(window->grabWindow().save(dir.filePath("grading.png")), "Missing color grading controls.");
+            click(window, "applyGrade");
+            check(editor.selection().value("graded").toBool(), "Could not apply the color grade.");
+            click(window, "undo");
+            check(!editor.selection().value("graded").toBool(), "Undo did not clear the color grade.");
+            click(window, "redo");
+            check(editor.selection().value("graded").toBool(), "Redo did not restore the color grade.");
+            click(window, "undo");
             editor.seek(12);
             viewport->setProperty("contentY", viewport->property("contentHeight").toReal()
                                                - viewport->property("height").toReal());

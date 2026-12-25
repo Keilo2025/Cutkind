@@ -62,6 +62,13 @@ def added_punch_pixels(with_title, without_title):
                     changed += 1
     return changed
 
+def green_pixels(number):
+    data = frame("captions-formatted.mp4", number)
+    return sum(1 for y in range(65, 235) for x in range(20, 340)
+               if (i := (y * 360 + x) * 3) and data[i+1] > 150 and data[i] < 110 and data[i+2] < 110)
+
+assert green_pixels(visible) > 100 and green_pixels(before) < 50, "Timed custom text missing from export."
+assert added_punch_pixels(frame("captions-formatted.mp4", visible), frame(clean, visible)) < 100
 a = frame(burned, visible)
 b = frame(clean, visible)
 assert len(a) == len(b) == 360 * 640 * 3

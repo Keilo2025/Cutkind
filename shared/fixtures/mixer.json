@@ -1,0 +1,16 @@
+{
+  "fps": 30, "frames": 60, "sampleRate": 48000, "period": 48,
+  "speechStart": 20, "speechEnd": 35,
+  "mixer": {
+    "dialogue": 100, "music": 80, "effects": 90, "duck": 75,
+    "tracks": {
+      "0": {"bus":"music", "volume":75, "fadeIn":10, "fadeOut":10, "noise":0, "speech":false,
+            "keys":[{"frame":10,"volume":100},{"frame":50,"volume":50}]},
+      "1": {"bus":"dialogue", "volume":100, "fadeIn":0, "fadeOut":0, "noise":80, "speech":true, "keys":[]}
+    }
+  },
+  "musicGain": [
+    [0,0], [5,0.3], [10,0.6], [17,0.5475], [18,0.405], [20,0.13125],
+    [30,0.1125], [35,0.103125], [38,0.195], [44,0.345], [50,0.3], [55,0.15], [60,0]
+  ]
+}

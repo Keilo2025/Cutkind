@@ -223,7 +223,7 @@ Popup {
                 Accessible.name: qsTr("Overlap in frames")
             }
             Label { text: qsTr("Picture easing"); Layout.leftMargin: 14 }
-            ComboBox {
+            CutComboBox {
                 id: curve
                 objectName: "transitionCurve"
                 Layout.preferredWidth: 130

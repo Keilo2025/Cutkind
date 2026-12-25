@@ -3,6 +3,105 @@ import XCTest
 
 @MainActor
 final class EditorTests: XCTestCase {
+    func testClipMenu() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        func captureMenu(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sample"].waitForExistence(timeout: 30))
+        app.buttons["sample"].tap()
+        let video = app.descendants(matching: .any)["Video timeline"].firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 240))
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).press(forDuration: 1)
+        let split = app.buttons["Split track here"]
+        XCTAssertTrue(split.waitForExistence(timeout: 8))
+        captureMenu("Clip actions")
+        split.tap()
+        XCTAssertTrue(app.staticTexts["selection"].wait(for: \.label, toEqual: "Clip 3 of 3", timeout: 20))
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).press(forDuration: 1)
+        app.buttons["Add transition"].tap()
+        XCTAssertTrue(app.buttons["Dip to black"].waitForExistence(timeout: 8))
+        captureMenu("Transition submenu")
+        app.buttons["Dip to black"].tap()
+        XCTAssertTrue(app.staticTexts["duration"].wait(for: \.label, toEqual: "00:05.15", timeout: 20))
+    }
+
+    func testMotionGraphics() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sample"].waitForExistence(timeout: 30))
+        app.buttons["sample"].tap()
+        let graphics = app.buttons["Graphics"]
+        XCTAssertTrue(graphics.waitForExistence(timeout: 240))
+        graphics.tap()
+        let field = app.textFields["graphicText"]
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        field.tap()
+        field.typeText("Maya Chen")
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(graphics.waitForExistence(timeout: 30))
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(app.buttons["Redo"].waitForExistence(timeout: 15))
+        app.buttons["Redo"].tap()
+        graphics.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        XCTAssertEqual(field.value as? String, "Maya Chen")
+    }
+
+    func testEditCaptions() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sample"].waitForExistence(timeout: 30))
+        app.buttons["sample"].tap()
+        let captions = app.buttons["Captions"]
+        XCTAssertTrue(captions.waitForExistence(timeout: 240))
+        captions.tap()
+        let field = app.descendants(matching: .any)["captionText"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        field.tap()
+        field.typeText("Morning")
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(captions.waitForExistence(timeout: 15))
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(app.buttons["Redo"].waitForExistence(timeout: 10))
+        app.buttons["Redo"].tap()
+        captions.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertEqual(field.value as? String, "Morning")
+        app.buttons["Cancel"].tap()
+
+        // From a gap, fix a line without seeking back or creating a new cue.
+        let video = app.descendants(matching: .any)["Video timeline"].firstMatch
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+        captions.tap()
+        let line = app.descendants(matching: .any)["captionLine-0"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        line.tap()
+        line.typeText("s")
+        let correction = try XCTUnwrap(line.value as? String)
+        XCTAssertEqual(correction.count, "Morning".count + 1)
+        app.buttons["Apply"].tap()
+        XCTAssertTrue(captions.waitForExistence(timeout: 15))
+        captions.tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertEqual(line.value as? String, correction)
+        app.buttons["Cancel"].tap()
+        app.buttons["Undo"].tap()
+        captions.tap()
+        XCTAssertTrue(line.waitForExistence(timeout: 10))
+        XCTAssertEqual(line.value as? String, "Morning")
+    }
+
     func testProjectSaveBeforeNewEdit() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -25,7 +124,9 @@ final class EditorTests: XCTestCase {
             }
             let save = app.buttons["Save"]
             XCTAssertTrue(save.waitForExistence(timeout: 90))
-            app.buttons["Cancel"].tap()
+            // Files can expose both a sidebar and a document navigation bar on iPad.
+            let options = app.buttons.matching(identifier: "Cancel").allElementsBoundByIndex
+            try XCTUnwrap(options.first(where: { $0.isHittable })).tap()
             XCTAssertTrue(save.waitForNonExistence(timeout: 20))
             XCTAssertTrue(selection.waitForExistence(timeout: 15))
             XCTAssertEqual(selection.label, "Clip 1 of 2")
@@ -152,6 +253,11 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 3), .completed)
         app.buttons["Pause"].tap()
         XCTAssertNotEqual(playhead.label, "00:00.00")
+        // Waiting for Pause can take longer than the first three-second scene.
+        // Place the split inside that scene independently of simulator speed.
+        let video = app.descendants(matching: .any)["Video timeline"].firstMatch
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+        XCTAssertTrue(selection.wait(for: \.label, toEqual: "Clip 1 of 2", timeout: 8))
         let screen = try XCTUnwrap(app.screenshot().image.cgImage)
         let sampleRect = CGRect(x: screen.width / 2, y: screen.height / 3, width: 12, height: 12)
         let sky = try XCTUnwrap(screen.cropping(to: sampleRect))

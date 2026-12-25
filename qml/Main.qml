@@ -25,7 +25,9 @@ ApplicationWindow {
     palette.highlight: "#9c638e"
     palette.highlightedText: "#fff5fb"
 
+    MixerDialog { id: mixerDialog; objectName: "mixerDialog" }
     readonly property bool editingText: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
+    GraphicsDialog { id: graphicsDialog }
     property bool captionsOpen: false
     property bool effectsOpen: false
     property bool previewExpanded: false
@@ -36,10 +38,11 @@ ApplicationWindow {
     property bool allowClose: false
     readonly property bool fileCommandsAvailable: !editor.recoveryAvailable
                                                  && pendingAction === ""
-                                                 && !replaceCaptionsDialog.visible
-                                                 && !exportOptions.visible
-                                                 && !shortcutOverlay.visible && !aboutDialog.visible && !library.visible
-                                                 && !recoveryDialog.visible && !captionsPanel.choosingModel
+                                                 && !replaceCaptionsDialog.visible && !graphicsDialog.visible
+                                                 && !timingDialog.visible && !timeline.rhythmOpen
+                                                 && !exportOptions.visible && !clipEffects.grading
+                                                 && !shortcutOverlay.visible && !aboutDialog.visible && !library.visible && !mixerDialog.visible
+                                                 && !recoveryDialog.visible && !captionsPanel.choosingModel && !captionsPanel.formatting
                                                  && !importDialog.visible && !openDialog.visible && !saveDialog.visible
                                                  && !exportDialog.visible && !relinkDialog.visible
                                                  && !srtOpen.visible && !srtSave.visible
@@ -541,6 +544,7 @@ ApplicationWindow {
         font.weight: Font.DemiBold
         font.letterSpacing: 1.4
     }
+    TimingDialog { id: timingDialog }
     component AudioTime: FrameField {
         visible: !!window.selected.supportsAudio
         to: lengthField.value
@@ -598,6 +602,15 @@ ApplicationWindow {
                 Rectangle { width: 1; height: 22; color: "#584760" }
                 CutButton { objectName: "undo"; shortcutHint: menus.undoKey.tooltip; text: "Undo"; toolIcon: "undo"; quiet: true; enabled: editor.canUndo; onClicked: editor.undo() }
                 CutButton { objectName: "redo"; shortcutHint: menus.redoKey.tooltip; text: "Redo"; toolIcon: "redo"; quiet: true; enabled: editor.canRedo; onClicked: editor.redo() }
+                CutButton {
+                    objectName: "graphicsButton"
+                    text: "Graphics"
+                    enabled: editor.duration > 0 && window.fileCommandsAvailable
+                    onClicked: {
+                        if (editor.playing) editor.togglePlayback()
+                        graphicsDialog.open()
+                    }
+                }
                 CutButton {
                     objectName: "captionsPanel"
                     text: "Captions"
@@ -944,6 +957,7 @@ ApplicationWindow {
                             border.color: "#594460"
                             border.width: 1
                             clip: true
+                            SafeGuides { visible: graphicsDialog.guides && editor.hasFrame; z: 5 }
                             PinchHandler {
                                 id: clipPinch
                                 target: null
@@ -1155,15 +1169,20 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Label { text: "Start (fr)"; color: window.muted }
                                 FrameField { id: startField; objectName: "startField"; Accessible.name: "Timeline start in frames" }
-                                Label { text: window.selected.speed === 100 ? qsTr("Source in") : qsTr("Playback in"); color: window.muted }
-                                FrameField { id: sourceField; objectName: "sourceField"; Accessible.name: window.selected.speed === 100 ? qsTr("Source in frame") : qsTr("Retimed in frame") }
+                                Label { text: sourceField.retimed ? qsTr("Playback in") : qsTr("Source in"); color: window.muted }
+                                FrameField {
+                                    id: sourceField
+                                    objectName: "sourceField"
+                                    readonly property bool retimed: !!window.selected.hasTiming || window.selected.speed !== 100
+                                    Accessible.name: retimed ? qsTr("Retimed in frame") : qsTr("Source in frame")
+                                }
                                 Label { text: "Length (fr)"; color: window.muted }
                                 FrameField { id: lengthField; objectName: "lengthField"; from: 1; Accessible.name: "Clip length in frames" }
                                 Label { text: "Volume %"; color: window.muted; visible: volumeField.visible }
                                 FrameField {
                                     id: volumeField
                                     objectName: "volumeField"
-                                    to: 200
+                                    to: editor.maxClipVolume
                                     visible: !!window.selected.supportsAudio
                                     Accessible.name: "Clip volume percentage"
                                 }
@@ -1182,16 +1201,52 @@ ApplicationWindow {
                                 Accessible.name: "Title text"
                                 background: Rectangle { color: "#191421"; border.color: "#5d4766"; radius: 3 }
                             }
-                            CutButton {
-                                objectName: "applyClip"
-                                text: "Apply"
+                            RowLayout {
+                                Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignRight
-                                onClicked: {
-                                    forceActiveFocus()
-                                    editor.editSelection(startField.value, sourceField.value, lengthField.value,
-                                                         window.selected.track, volumeField.value, titleField.text,
-                                                         audioIn.value, audioOut.value)
+                                CutComboBox {
+                                    id: titleStyle
+                                    objectName: "titleStyle"
+                                    property bool applying: false
+                                    visible: window.selected.kind === "Title"
+                                    Layout.fillWidth: true
+                                    model: ["Original", "Headline", "Lower third", "Editorial", "Caption format"]
+                                    currentIndex: Math.max(0, model.indexOf(window.selected.titleStyle))
+                                    Accessible.name: qsTr("Title style")
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: qsTr("Choose a title style or copy the current caption format.")
+                                    onActivated: index => {
+                                        applying = true
+                                        editor.setTitleStyle(model[index])
+                                        applying = false
+                                    }
                                 }
+                                CutButton {
+                                    text: qsTr("Audio mixer")
+                                    objectName: "openMixer"
+                                    visible: !!window.selected.supportsAudio
+                                    onClicked: mixerDialog.open()
+                                }
+                                Item { Layout.fillWidth: true; visible: !titleStyle.visible }
+                                CutButton {
+                                    objectName: "applyClip"
+                                    text: "Apply"
+                                    onClicked: {
+                                        forceActiveFocus()
+                                        editor.editSelection(startField.value, sourceField.value, lengthField.value,
+                                                             window.selected.track, volumeField.value, titleField.text,
+                                                             audioIn.value, audioOut.value)
+                                    }
+                                }
+                            }
+                            CutButton {
+                                objectName: "openTiming"
+                                visible: window.selected.kind === "Video"
+                                Layout.fillWidth: true
+                                text: qsTr("Speed ramp & freeze…")
+                                toolIcon: "speed"
+                                selected: !!window.selected.hasTiming
+                                onClicked: timingDialog.open()
                             }
                         }
                     }
@@ -1204,6 +1259,7 @@ ApplicationWindow {
                         clip: true
                         ClipEffects {
                             id: clipEffects
+                            onEditTiming: timingDialog.open()
                             width: parent.width
                             selectedClip: window.selected
                             muted: window.muted
@@ -1237,6 +1293,7 @@ ApplicationWindow {
                 captionsPanel.selectCue(id, true)
             }
             onClipSelected: window.captionsOpen = false
+            onBrowseTransitions: frames => library.browse(true, frames)
         }
 
         Rectangle {
@@ -1348,6 +1405,8 @@ ApplicationWindow {
             timeline.revealPaste()
         }
         function onSelectionChanged() {
+            // Applying a title preset must keep any uncommitted text and trim edits.
+            if (titleStyle.applying) return
             const clip = editor.selection
             if (clip.id) {
                 window.selectedAsset = -1
