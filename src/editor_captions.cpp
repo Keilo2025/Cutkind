@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "editor.h"
 
+#include <QCoreApplication>
+#include <QDir>
 #include <QFileInfo>
 #include <QProcess>
 #include <QSettings>
@@ -20,15 +22,27 @@ bool isReadableFile(const QString &path)
 QString findWhisper()
 {
     const auto override = qEnvironmentVariable("CUTKIND_WHISPER_CLI");
-    if (!override.isEmpty())
-        return QFileInfo(override).isExecutable() ? QFileInfo(override).absoluteFilePath() : QString{};
+    if (!override.isEmpty()) {
+        const QFileInfo program(override);
+        return program.isFile() && program.isExecutable() ? program.absoluteFilePath() : QString{};
+    }
+#ifdef Q_OS_MACOS
+    // Finder launches the app without the user's shell environment.
+    const QDir helpers(QCoreApplication::applicationDirPath() + "/../Helpers");
+    const auto bundled = QStandardPaths::findExecutable("whisper-cli", {helpers.absolutePath()});
+    if (!bundled.isEmpty())
+        return bundled;
+#endif
     return QStandardPaths::findExecutable("whisper-cli");
 }
 
 QString defaultSpeechModel()
 {
-    const QStringList candidates{qEnvironmentVariable("CUTKIND_WHISPER_MODEL"),
+    QStringList candidates{qEnvironmentVariable("CUTKIND_WHISPER_MODEL"),
         QSettings().value("captions/localModel").toString()};
+#ifdef Q_OS_MACOS
+    candidates << QCoreApplication::applicationDirPath() + "/../Resources/whisper/ggml-base.en-q5_1.bin";
+#endif
     for (const auto &path : candidates) {
         if (isReadableFile(path))
             return QFileInfo(path).absoluteFilePath();
@@ -87,6 +101,11 @@ QVariantList Editor::captions() const
     return result;
 }
 
+bool Editor::whisperAvailable() const
+{
+    return !findWhisper().isEmpty();
+}
+
 QString Editor::speechModelName() const
 {
     return QFileInfo(speechModel_.isEmpty() ? defaultSpeechModel() : speechModel_).fileName();
@@ -111,7 +130,7 @@ void Editor::generateCaptions()
         return;
     const auto program = findWhisper();
     if (program.isEmpty()) {
-        setStatus(QStringLiteral("whisper.cpp is missing. Run scripts/setup-captions.sh to set it up."));
+        setStatus(QStringLiteral("Whisper is missing. Run scripts/setup-captions.sh and rebuild Cutkind."));
         return;
     }
     const auto model = speechModel_.isEmpty() ? defaultSpeechModel() : speechModel_;
@@ -213,7 +232,7 @@ void Editor::exportCaptions(const QUrl &url)
 
     QString error;
     if (writeSrt(path, project_.captions, error))
-        setStatus(QStringLiteral("Saved %1").arg(QFileInfo(path).fileName()));
+        reportSavedFile(path);
     else
         setStatus(QStringLiteral("Could not save subtitles. %1").arg(error));
 }

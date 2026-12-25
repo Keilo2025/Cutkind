@@ -12,9 +12,16 @@ mkdir -p "$workspace/whisper-models"
 if [[ ! -d "$upstream" ]]; then
     git clone --depth 1 --branch v1.8.3 https://github.com/ggml-org/whisper.cpp.git "$upstream"
 fi
+# Both the CMake cache and generated Metal assembly contain absolute paths.
+if [[ -f "$build/CMakeCache.txt" ]] &&
+    ! grep -Fqx "CMAKE_CACHEFILE_DIR:INTERNAL=$build" "$build/CMakeCache.txt"; then
+    previous="$(mktemp -d "$workspace/whisper-previous.XXXXXX")"
+    mv "$build" "$previous/"
+    printf 'Moved the old Whisper build to %s\n' "$previous"
+fi
 cmake -S "$upstream" -B "$build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
     -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF -DWHISPER_CURL=OFF
-cmake --build "$build" --target whisper-cli --parallel "$(sysctl -n hw.logicalcpu)"
+cmake --build "$build" --target whisper-cli --parallel
 
 if [[ ! -f "$model" ]]; then
     temporary="$(mktemp "${model}.XXXXXX")"
@@ -26,4 +33,4 @@ if [[ ! -f "$model" ]]; then
     mv "$temporary" "$model"
 fi
 printf '%s  %s\n' "$checksum" "$model" | shasum -a 256 -c
-printf '\nWhisper and the English model are ready. See README.md for the launch command.\n'
+printf '\nWhisper and the English model are ready. Reconfigure and rebuild Cutkind to include them in the Mac app.\n'

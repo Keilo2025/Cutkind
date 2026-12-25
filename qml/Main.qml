@@ -28,6 +28,7 @@ ApplicationWindow {
     readonly property bool editingText: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
     property bool captionsOpen: false
     property bool effectsOpen: false
+    property bool previewExpanded: false
     property int relinkIndex: -1
     property string pendingAction: ""
     property url pendingProjectUrl
@@ -36,9 +37,18 @@ ApplicationWindow {
     readonly property bool fileCommandsAvailable: !editor.recoveryAvailable
                                                  && pendingAction === ""
                                                  && !replaceCaptionsDialog.visible
-                                                 && !shortcutOverlay.visible
+                                                 && !exportOptions.visible
+                                                 && !shortcutOverlay.visible && !aboutDialog.visible && !library.visible
+                                                 && !recoveryDialog.visible && !captionsPanel.choosingModel
+                                                 && !importDialog.visible && !openDialog.visible && !saveDialog.visible
+                                                 && !exportDialog.visible && !relinkDialog.visible
+                                                 && !srtOpen.visible && !srtSave.visible
+    readonly property bool projectRequestReady: fileCommandsAvailable && cutkindApp.requestedProject.toString().length > 0
     readonly property bool hasProjectFile: editor.projectUrl.toString().length > 0
     property var selected: editor.selection
+    property int selectedAsset: -1
+    readonly property string selectedCaption: captionsOpen ? captionsPanel.selectedId : ""
+    readonly property bool hasSelection: selectedAsset >= 0 || !!selectedCaption || !!selected.id
     property color ink: "#f5eaf5"
     property color muted: "#b8a9c1"
     property color rose: "#f0b4ca"
@@ -48,111 +58,49 @@ ApplicationWindow {
         required property string label
         property bool available: true
         property string displayKeys: nativeText
-        enabled: available && !shortcutOverlay.visible
+        enabled: available && window.fileCommandsAvailable
         readonly property string tooltip: qsTr("%1 (%2)").arg(label).arg(displayKeys)
     }
 
     // Menu actions and focused controls own their bindings. Their entries supply
     // the key and display text without registering a second window shortcut.
-    readonly property list<ShortcutEntry> shortcutEntries: [
+    readonly property list<ShortcutEntry> localKeys: [
         ShortcutEntry { id: newProjectKey; label: qsTr("New project"); sequences: [StandardKey.New]; available: false },
         ShortcutEntry { id: openProjectKey; label: qsTr("Open project"); sequences: [StandardKey.Open]; available: false },
         ShortcutEntry { id: closeProjectKey; label: qsTr("Close project"); sequences: [StandardKey.Close]; available: false },
         ShortcutEntry { id: saveProjectKey; label: qsTr("Save project"); sequences: [StandardKey.Save]; available: false },
         ShortcutEntry { id: saveAsKey; label: qsTr("Save project as"); sequence: "Ctrl+Shift+S"; available: false },
         ShortcutEntry { id: importMediaKey; label: qsTr("Import media"); sequence: "Ctrl+I"; available: false },
-        ShortcutEntry { id: exportVideoKey; label: qsTr("Export MP4"); sequence: "Ctrl+E"; available: false },
+        ShortcutEntry { id: exportVideoKey; label: qsTr("Export video"); sequence: "Ctrl+E"; available: false },
         ShortcutEntry {
-            id: undoKey
-            label: qsTr("Undo")
-            sequences: [StandardKey.Undo]
-            displayKeys: shortcutText.standardBindings(sequences[0])
-            onActivated: editor.undo()
+            id: restorePreviewKey
+            label: qsTr("Exit expanded preview")
+            sequence: "Escape"
+            available: window.previewExpanded && window.fileCommandsAvailable && !canvas.reframing
+            onActivated: window.previewExpanded = false
         },
         ShortcutEntry {
-            id: redoKey
-            label: qsTr("Redo")
-            sequences: [StandardKey.Redo]
-            displayKeys: shortcutText.standardBindings(sequences[0])
-            onActivated: editor.redo()
-        },
-        ShortcutEntry {
-            id: playKey
-            label: qsTr("Play / Pause")
-            sequence: "Space"
-            available: !window.editingText
-            onActivated: editor.togglePlayback()
-        },
-        ShortcutEntry {
-            id: previousFrameKey
-            label: qsTr("Previous frame")
-            sequence: "Left"
-            available: !window.editingText
-            onActivated: timeline.stepFrame(-1)
-        },
-        ShortcutEntry {
-            id: nextFrameKey
-            label: qsTr("Next frame")
-            sequence: "Right"
-            available: !window.editingText
-            onActivated: timeline.stepFrame(1)
-        },
-        ShortcutEntry {
-            label: qsTr("Play in reverse")
-            sequence: "J"
-            available: !window.editingText
-            autoRepeat: false
-            onActivated: editor.togglePlayback(-1)
-        },
-        ShortcutEntry {
-            label: qsTr("Pause playback")
-            sequence: "K"
-            available: !window.editingText
-            autoRepeat: false
-            onActivated: editor.togglePlayback(0)
-        },
-        ShortcutEntry {
-            label: qsTr("Play forward")
-            sequence: "L"
-            available: !window.editingText
-            autoRepeat: false
-            onActivated: editor.togglePlayback(1)
-        },
-        ShortcutEntry {
-            label: qsTr("Duplicate clip")
-            sequence: "Ctrl+D"
-            available: !window.editingText && !!window.selected.id
-            onActivated: editor.duplicateClip()
-        },
-        ShortcutEntry {
-            label: qsTr("Ripple delete clip")
-            sequence: "Shift+Delete"
-            available: !window.editingText && !!window.selected.id
-            onActivated: editor.rippleDelete()
-        },
-        ShortcutEntry {
-            label: qsTr("Trim clip start to playhead")
-            sequence: "Q"
-            available: !window.editingText && !!window.selected.id
-            onActivated: editor.trimToPlayhead(true)
-        },
-        ShortcutEntry {
-            label: qsTr("Trim clip end to playhead")
-            sequence: "W"
-            available: !window.editingText && !!window.selected.id
-            onActivated: editor.trimToPlayhead(false)
+            label: qsTr("Cancel picture drag or pinch")
+            sequence: "Escape"
+            available: canvas.reframing
+            onActivated: editor.finishClipGesture(false)
         },
         ShortcutEntry { id: editCaptionKey; label: qsTr("Edit focused caption"); sequence: "Return"; available: false },
-        ShortcutEntry {
-            label: qsTr("Show keyboard shortcuts")
-            // Some layouts report Shift alongside the question mark.
-            sequences: ["?", "Shift+?"]
-            available: !window.editingText
-            autoRepeat: false
-            onActivated: shortcutOverlay.open()
-        },
         ShortcutEntry { id: dismissShortcutsKey; label: qsTr("Close keyboard shortcuts"); sequence: "Escape"; available: false }
     ]
+
+    readonly property var shortcutEntries: [...localKeys, ...menus.shortcutEntries]
+
+    function useMedia(index) {
+        if (editor.media[index].missing) {
+            relinkIndex = index
+            selectFile(relinkDialog)
+        } else {
+            editor.appendAsset(index)
+            timeline.revealTrack(editor.selection.track)
+            timeline.revealPlayhead()
+        }
+    }
 
     function timecode(frame) {
         const marks = [Math.floor(frame / 108000), Math.floor(frame / 1800) % 60,
@@ -165,6 +113,21 @@ ApplicationWindow {
         else
             dialog.open()
     }
+    function openOrImport(urls) {
+        if (urls.length === 1 && cutkindApp.isProjectFile(urls[0]))
+            cutkindApp.requestedProject = urls[0]
+        else
+            editor.importMedia(urls)
+    }
+    function openRequestedProject() {
+        if (!projectRequestReady)
+            return
+        const url = cutkindApp.requestedProject
+        cutkindApp.requestedProject = ""
+        if (url.toString() !== editor.projectUrl.toString())
+            requestProjectChange("open", url)
+    }
+    onProjectRequestReadyChanged: if (projectRequestReady) Qt.callLater(openRequestedProject)
     function save() {
         if (hasProjectFile)
             finishSave(editor.saveProject(editor.projectUrl))
@@ -237,8 +200,17 @@ ApplicationWindow {
     }
     Component.onCompleted: if (editor.recoveryAvailable) recoveryDialog.open()
 
-    menuBar: MenuBar {
-        Menu {
+    menuBar: EditorMenuBar {
+        id: menus
+        host: window
+        timeline: timeline
+        captions: captionsPanel
+        effects: clipEffects
+        shortcuts: shortcutOverlay
+        about: aboutDialog
+        reframing: canvas.reframing
+        onUseMedia: index => window.useMedia(index)
+        fileMenu: Menu {
             objectName: "fileMenu"
             title: "&File"
             MenuItem {
@@ -340,11 +312,11 @@ ApplicationWindow {
                     action: Action {
                         id: exportVideoAction
                         objectName: "fileExportVideo"
-                        text: "&Video (MP4)…"
+                        text: "&Video…"
                         shortcut: exportVideoKey.sequence
                         enabled: window.fileCommandsAvailable && editor.duration > 0
                                  && !editor.exporting && !editor.captionBusy
-                        onTriggered: window.selectFile(exportDialog)
+                        onTriggered: exportOptions.open()
                     }
                 }
                 MenuItem {
@@ -358,6 +330,17 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    EffectBrowser {
+        id: library
+        selectedClip: window.selected
+    }
+
+    AboutDialog {
+        id: aboutDialog
+        rose: window.rose
+        muted: window.muted
     }
 
     Dialog {
@@ -387,7 +370,7 @@ ApplicationWindow {
                 Repeater {
                     model: window.shortcutEntries
                     delegate: RowLayout {
-                        required property ShortcutEntry modelData
+                        required property QtObject modelData
                         Layout.fillWidth: true
                         Layout.preferredHeight: 24
                         spacing: 16
@@ -421,7 +404,7 @@ ApplicationWindow {
         title: "Import media"
         fileMode: Native.FileDialog.OpenFiles
         nameFilters: ["Media (*.mp4 *.mov *.m4v *.mkv *.webm *.avi *.mpg *.mpeg *.mts *.m2ts *.wav *.mp3 *.m4a *.aac *.flac *.ogg *.aiff *.jpg *.jpeg *.png *.webp *.bmp *.tiff *.tif)", "All files (*)"]
-        onAccepted: editor.importMedia(window.dialogSelections[objectName] || selectedFiles)
+        onAccepted: window.openOrImport(window.dialogSelections[objectName] || selectedFiles)
     }
     Native.FileDialog {
         id: openDialog
@@ -440,14 +423,17 @@ ApplicationWindow {
         onAccepted: window.finishSave(editor.saveProject(window.dialogSelections[objectName] || selectedFile))
         onRejected: if (window.pendingSave) window.clearProjectChange()
     }
-    Native.FileDialog {
+    ExportOptions {
+        id: exportOptions
+        onChooseFolder: window.selectFile(exportDialog)
+    }
+    Native.FolderDialog {
         id: exportDialog
         objectName: "exportDialog"
-        title: "Export 1080p MP4"
-        fileMode: Native.FileDialog.SaveFile
-        defaultSuffix: "mp4"
-        nameFilters: ["MP4 video (*.mp4)"]
-        onAccepted: editor.exportVideo(window.dialogSelections[objectName] || selectedFile)
+        title: qsTr("Choose folder for %1").arg(exportOptions.fileName)
+        currentFolder: StandardPaths.writableLocation(StandardPaths.MoviesLocation)
+        acceptLabel: qsTr("Choose folder")
+        onAccepted: exportOptions.exportTo(window.dialogSelections[objectName] || selectedFolder)
     }
     Native.FileDialog {
         id: srtOpen
@@ -555,6 +541,14 @@ ApplicationWindow {
         font.weight: Font.DemiBold
         font.letterSpacing: 1.4
     }
+    component AudioTime: FrameField {
+        visible: !!window.selected.supportsAudio
+        to: lengthField.value
+        stepSize: 3
+        validator: DoubleValidator { bottom: 0; top: lengthField.value / 30; decimals: 2 }
+        textFromValue: (frames, locale) => (frames / 30).toLocaleString(locale, "f", 2)
+        valueFromText: (text, locale) => Math.round(Number.fromLocaleString(locale, text) * 30)
+    }
     component FrameField: SpinBox {
         editable: true
         Layout.fillWidth: true
@@ -569,6 +563,7 @@ ApplicationWindow {
         spacing: 1
 
         Rectangle {
+            visible: !window.previewExpanded
             Layout.fillWidth: true
             Layout.preferredHeight: 57
             color: "#241d2e"
@@ -578,13 +573,7 @@ ApplicationWindow {
                 anchors.rightMargin: 15
                 spacing: 9
 
-                Item {
-                    Layout.preferredWidth: 25
-                    Layout.preferredHeight: 24
-                    Rectangle { x: 3; y: 2; width: 7; height: 20; radius: 2; rotation: 28; color: window.rose }
-                    Rectangle { x: 12; y: 2; width: 7; height: 13; radius: 2; rotation: 28; color: "#bba8ee" }
-                    Rectangle { x: 16; y: 16; width: 6; height: 6; radius: 2; color: "#81c8ae" }
-                }
+                CutkindMark { rose: window.rose }
                 Label {
                     text: "Cutkind"
                     color: window.ink
@@ -607,8 +596,8 @@ ApplicationWindow {
                 CutButton { objectName: "openProject"; shortcutHint: openProjectKey.tooltip; text: "Open"; quiet: true; action: openProjectAction }
                 CutButton { objectName: "saveProject"; shortcutHint: saveProjectKey.tooltip; text: "Save"; quiet: true; action: saveProjectAction }
                 Rectangle { width: 1; height: 22; color: "#584760" }
-                CutButton { objectName: "undo"; shortcutHint: undoKey.tooltip; text: "Undo"; toolIcon: "undo"; quiet: true; enabled: editor.canUndo; onClicked: editor.undo() }
-                CutButton { objectName: "redo"; shortcutHint: redoKey.tooltip; text: "Redo"; toolIcon: "redo"; quiet: true; enabled: editor.canRedo; onClicked: editor.redo() }
+                CutButton { objectName: "undo"; shortcutHint: menus.undoKey.tooltip; text: "Undo"; toolIcon: "undo"; quiet: true; enabled: editor.canUndo; onClicked: editor.undo() }
+                CutButton { objectName: "redo"; shortcutHint: menus.redoKey.tooltip; text: "Redo"; toolIcon: "redo"; quiet: true; enabled: editor.canRedo; onClicked: editor.redo() }
                 CutButton {
                     objectName: "captionsPanel"
                     text: "Captions"
@@ -618,7 +607,7 @@ ApplicationWindow {
                 }
                 CutButton {
                     objectName: "exportVideo"
-                    text: "Export MP4"
+                    text: exportVideoKey.label
                     primary: true
                     shortcutHint: exportVideoKey.tooltip
                     action: exportVideoAction
@@ -632,6 +621,7 @@ ApplicationWindow {
             spacing: 1
 
             Rectangle {
+                visible: !window.previewExpanded
                 Layout.preferredWidth: 221
                 Layout.fillHeight: true
                 color: "#211b2b"
@@ -661,6 +651,21 @@ ApplicationWindow {
                         clip: true
                         spacing: 5
                         model: editor.media
+                        // ListView can focus the first row automatically after a model reset.
+                        // Only an explicit click or arrow key should select media for deletion.
+                        activeFocusOnTab: true
+                        onModelChanged: window.selectedAsset = -1
+                        function selectAsset(index) {
+                            if (index < 0 || index >= count)
+                                return
+                            forceActiveFocus()
+                            currentIndex = index
+                            editor.select("")
+                            captionsPanel.selectedId = ""
+                            window.selectedAsset = index
+                        }
+                        Keys.onDownPressed: selectAsset(window.selectedAsset + 1)
+                        Keys.onUpPressed: selectAsset(window.selectedAsset < 0 ? count - 1 : window.selectedAsset - 1)
                         ScrollBar.vertical: ScrollBar { }
                         delegate: Rectangle {
                             id: mediaCard
@@ -669,7 +674,10 @@ ApplicationWindow {
                             width: mediaList.width
                             height: 48
                             radius: 4
-                            color: "#2b2336"
+                            readonly property bool selected: window.selectedAsset === index
+                            color: selected ? "#503854" : "#2b2336"
+                            border.color: window.rose
+                            border.width: selected ? 1 : 0
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.margins: 5
@@ -706,7 +714,8 @@ ApplicationWindow {
                                     }
                                     Label {
                                         text: modelData.missing ? "Missing" : modelData.kind === "Image"
-                                              ? "Image" : modelData.kind + "  ·  " + (modelData.frames / 30).toFixed(1) + " s"
+                                              ? "Image" : (modelData.hasEmbeddedAudio ? qsTr("Video + Audio") : modelData.kind)
+                                                + "  ·  " + (modelData.frames / 30).toFixed(1) + " s"
                                         color: modelData.missing ? "#ff9d9d" : window.muted
                                         font.pixelSize: 10
                                     }
@@ -715,15 +724,10 @@ ApplicationWindow {
                                     id: mediaAction
                                     objectName: "assetAction" + index
                                     text: modelData.missing ? "Link" : "+"
+                                    shortcutHint: !modelData.missing && modelData.hasEmbeddedAudio
+                                                  ? qsTr("Add separate video and audio clips. Drag to an audio track for sound only.") : ""
                                     Accessible.name: (modelData.missing ? "Relink " : "Append ") + modelData.name
-                                    onClicked: {
-                                        if (modelData.missing) {
-                                            window.relinkIndex = index
-                                            window.selectFile(relinkDialog)
-                                        } else {
-                                            editor.appendAsset(index)
-                                        }
-                                    }
+                                    onClicked: window.useMedia(index)
                                 }
                             }
                             Item {
@@ -741,10 +745,12 @@ ApplicationWindow {
                                 anchors.top: parent.top
                                 anchors.bottom: parent.bottom
                                 width: mediaCard.width - mediaAction.width - 8
-                                enabled: window.fileCommandsAvailable && !mediaCard.modelData.missing
-                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                enabled: window.fileCommandsAvailable
+                                cursorShape: mediaCard.modelData.missing ? Qt.ArrowCursor
+                                             : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
                                 preventStealing: true
-                                drag.target: mediaDragPoint
+                                drag.target: mediaCard.modelData.missing ? null : mediaDragPoint
+                                onClicked: mediaList.selectAsset(mediaCard.index)
                                 drag.smoothed: false
                                 drag.onActiveChanged: {
                                     if (drag.active)
@@ -781,7 +787,7 @@ ApplicationWindow {
                     color: "transparent"
                     border.color: window.rose
                     border.width: 2
-                    visible: mediaDropArea.enabled && mediaDropArea.containsDrag
+                    visible: mediaDropArea.enabled && mediaDropArea.containsDrag && !timeline.filePlacement.frames
                 }
             }
 
@@ -797,13 +803,127 @@ ApplicationWindow {
                         Layout.preferredHeight: 38
                         color: "#211b2b"
                         RowLayout {
+                            id: previewTools
                             anchors.fill: parent
                             anchors.leftMargin: 13
                             anchors.rightMargin: 10
-                            Label { text: "Preview"; color: window.ink; font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Label {
+                                visible: !zoomTools.visible || previewTools.width >= 540
+                                text: "Preview"
+                                color: window.ink
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            Label {
+                                visible: canvas.canReframe && previewTools.width >= 750
+                                Layout.leftMargin: 5
+                                Layout.minimumWidth: 0
+                                elide: Text.ElideRight
+                                text: panArea.enabled ? qsTr("Drag to reframe") : qsTr("Pinch to zoom")
+                                color: window.muted
+                                font.pixelSize: 11
+                            }
                             Item { Layout.fillWidth: true }
-                            CutButton { objectName: "vertical"; text: "9:16"; selected: editor.vertical; onClicked: editor.setVertical(true) }
-                            CutButton { objectName: "landscape"; text: "16:9"; selected: !editor.vertical; onClicked: editor.setVertical(false) }
+                            RowLayout {
+                                id: zoomTools
+                                readonly property var framing: clipEffects.framing
+                                readonly property int percent: editor.gestureZoom || (framing.zoom ?? 100)
+                                visible: pictureTools.visible && pictureTools.enabled
+                                enabled: visible && (!framing.animated || !!framing.inside)
+                                spacing: 3
+                                Label {
+                                    visible: previewTools.width >= 480
+                                    text: zoomTools.framing.animated ? qsTr("Keyframe zoom") : qsTr("Clip zoom")
+                                    color: window.muted
+                                    font.pixelSize: 12
+                                    Layout.rightMargin: 4
+                                }
+                                CutButton {
+                                    objectName: "zoomOutClip"
+                                    toolIcon: "zoomOut"
+                                    leftPadding: 6
+                                    rightPadding: 6
+                                    enabled: zoomTools.percent > clipZoom.from
+                                    Accessible.name: qsTr("Zoom out selected clip")
+                                    shortcutHint: qsTr("Zoom out in preview and export")
+                                    onClicked: editor.setClipZoom(Math.max(clipZoom.from, zoomTools.percent - 10))
+                                }
+                                Slider {
+                                    id: clipZoom
+                                    objectName: "clipZoom"
+                                    visible: previewTools.width >= 660
+                                    Layout.preferredWidth: 135
+                                    from: 25
+                                    to: 400
+                                    stepSize: 1
+                                    snapMode: Slider.SnapAlways
+                                    value: zoomTools.percent
+                                    Accessible.name: qsTr("Selected clip zoom percentage")
+                                    // One drag is one undoable edit and one timeline rebuild.
+                                    onPressedChanged: if (!pressed) editor.setClipZoom(value)
+                                    onMoved: if (!pressed) editor.setClipZoom(value)
+                                }
+                                CutButton {
+                                    objectName: "zoomInClip"
+                                    toolIcon: "zoomIn"
+                                    leftPadding: 6
+                                    rightPadding: 6
+                                    enabled: zoomTools.percent < clipZoom.to
+                                    Accessible.name: qsTr("Zoom in selected clip")
+                                    shortcutHint: qsTr("Zoom in for preview and export")
+                                    onClicked: editor.setClipZoom(Math.min(clipZoom.to, zoomTools.percent + 10))
+                                }
+                                CutButton {
+                                    objectName: "resetClipZoom"
+                                    Layout.preferredWidth: 55
+                                    leftPadding: 4
+                                    rightPadding: 4
+                                    text: qsTr("%1%").arg(clipZoom.pressed ? Math.round(clipZoom.value) : zoomTools.percent)
+                                    selected: zoomTools.percent !== 100
+                                    quiet: true
+                                    Accessible.name: qsTr("Reset zoom to 100%")
+                                    shortcutHint: Accessible.name
+                                    onClicked: editor.setClipZoom(100)
+                                }
+                                Rectangle { Layout.leftMargin: 5; Layout.rightMargin: 5; width: 1; height: 22; color: "#584760" }
+                            }
+                            RowLayout {
+                                id: pictureTools
+                                visible: !window.previewExpanded
+                                enabled: window.selected.kind === "Video" || window.selected.kind === "Image"
+                                CutButton {
+                                    objectName: "fitClip"
+                                    text: qsTr("Fit")
+                                    selected: enabled && !window.selected.fill
+                                    Accessible.name: qsTr("Fit selected clip to canvas")
+                                    shortcutHint: qsTr("Show the whole clip. Black bars may appear.")
+                                    onClicked: editor.setClipFill(false)
+                                }
+                                CutButton {
+                                    objectName: "fillClip"
+                                    text: qsTr("Fill")
+                                    selected: enabled && !!window.selected.fill
+                                    Accessible.name: qsTr("Fill canvas with selected clip")
+                                    shortcutHint: qsTr("Crop the edges to fill the canvas without stretching.")
+                                    onClicked: editor.setClipFill(true)
+                                }
+                            }
+                            RowLayout {
+                                visible: !window.previewExpanded
+                                Rectangle { Layout.leftMargin: 5; Layout.rightMargin: 5; width: 1; height: 22; color: "#584760" }
+                                CutButton { objectName: "vertical"; text: "9:16"; selected: editor.vertical; onClicked: editor.setVertical(true) }
+                                CutButton { objectName: "landscape"; text: "16:9"; selected: !editor.vertical; onClicked: editor.setVertical(false) }
+                            }
+                            CutButton {
+                                objectName: "expandPreview"
+                                enabled: editor.duration > 0
+                                quiet: true
+                                toolIcon: window.previewExpanded ? "collapse" : "expand"
+                                text: window.previewExpanded ? qsTr("Back to editor") : ""
+                                Accessible.name: window.previewExpanded ? restorePreviewKey.label : qsTr("Fit preview to window")
+                                shortcutHint: window.previewExpanded ? restorePreviewKey.tooltip : Accessible.name
+                                onClicked: window.previewExpanded = !window.previewExpanded
+                            }
                         }
                     }
                     Item {
@@ -812,13 +932,47 @@ ApplicationWindow {
                         Rectangle {
                             id: canvas
                             property real aspect: editor.vertical ? 9 / 16 : 16 / 9
+                            readonly property bool canReframe: window.fileCommandsAvailable && editor.hasFrame
+                                && !!clipEffects.framing.inside && pictureTools.enabled && !window.selected.missing
+                                && !!window.selected.trackVisible
+                            readonly property bool reframing: panArea.dragging || clipPinch.zooming
                             anchors.centerIn: parent
-                            width: Math.max(0, Math.min(parent.width - 36, (parent.height - 28) * aspect))
+                            width: window.previewExpanded ? Math.min(parent.width, parent.height * aspect)
+                                                         : Math.max(0, Math.min(parent.width - 36, (parent.height - 28) * aspect))
                             height: width / aspect
                             color: "#20192a"
                             border.color: "#594460"
                             border.width: 1
                             clip: true
+                            PinchHandler {
+                                id: clipPinch
+                                target: null
+                                enabled: canvas.canReframe && !panArea.pressed
+                                property bool zooming: false
+                                property point anchor
+                                onScaleChanged: {
+                                    if (!active || !enabled)
+                                        return
+                                    if (!zooming) {
+                                        zooming = true
+                                        anchor = Qt.point(100 * (centroid.position.x / canvas.width - .5),
+                                                          100 * (centroid.position.y / canvas.height - .5))
+                                        editor.beginClipGesture()
+                                    }
+                                    editor.updateClipPinch(activeScale, anchor.x, anchor.y)
+                                }
+                                onActiveChanged: {
+                                    if (!active && zooming) {
+                                        zooming = false
+                                        editor.finishClipGesture(enabled)
+                                    }
+                                }
+                                onCanceled: editor.finishClipGesture(false)
+                            }
+                            TapHandler {
+                                enabled: editor.duration > 0 && !panArea.enabled
+                                onDoubleTapped: window.previewExpanded = !window.previewExpanded
+                            }
                             Image {
                                 objectName: "monitorImage"
                                 anchors.fill: parent
@@ -826,6 +980,46 @@ ApplicationWindow {
                                 source: visible ? "image://cutkind/monitor/" + editor.frameRevision : ""
                                 cache: false
                                 fillMode: Image.PreserveAspectFit
+                            }
+                            MouseArea {
+                                id: panArea
+                                objectName: "clipPan"
+                                anchors.fill: parent
+                                readonly property var framing: clipEffects.framing
+                                property point origin
+                                property bool dragging: false
+                                enabled: canvas.canReframe && !clipPinch.zooming
+                                         && (clipEffects.panLimits.x > 0 || clipEffects.panLimits.y > 0
+                                             || !!framing.x || !!framing.y)
+                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                preventStealing: true
+                                onDoubleClicked: window.previewExpanded = !window.previewExpanded
+                                onPressed: mouse => origin = Qt.point(mouse.x, mouse.y)
+                                onPositionChanged: mouse => {
+                                    if (!pressed)
+                                        return
+                                    const dx = mouse.x - origin.x
+                                    const dy = mouse.y - origin.y
+                                    if (!dragging) {
+                                        if (Math.hypot(dx, dy) < 3)
+                                            return
+                                        dragging = true
+                                        editor.beginClipGesture()
+                                    }
+                                    editor.updateClipPan(100 * dx / width, 100 * dy / height)
+                                }
+                                onReleased: mouse => {
+                                    if (dragging) {
+                                        editor.updateClipPan(100 * (mouse.x - origin.x) / width,
+                                                             100 * (mouse.y - origin.y) / height)
+                                        dragging = false
+                                        editor.finishClipGesture(true)
+                                    }
+                                }
+                                onCanceled: {
+                                    dragging = false
+                                    editor.finishClipGesture(false)
+                                }
                             }
                             Item {
                                 anchors.fill: parent
@@ -872,9 +1066,9 @@ ApplicationWindow {
                             anchors.rightMargin: 11
                             Label { text: window.timecode(editor.position); color: window.rose; font.family: "Menlo"; font.pixelSize: 12 }
                             Item { Layout.fillWidth: true }
-                            CutButton { toolIcon: "previous"; shortcutHint: previousFrameKey.tooltip; Accessible.name: previousFrameKey.label; enabled: editor.position > 0; onClicked: timeline.stepFrame(-1) }
-                            CutButton { objectName: "play"; shortcutHint: playKey.tooltip; text: editor.playing ? "Pause" : "Play"; toolIcon: editor.playing ? "pause" : "play"; enabled: editor.duration > 0; onClicked: editor.togglePlayback() }
-                            CutButton { toolIcon: "next"; shortcutHint: nextFrameKey.tooltip; Accessible.name: nextFrameKey.label; enabled: editor.position + 1 < editor.duration; onClicked: timeline.stepFrame(1) }
+                            CutButton { toolIcon: "previous"; shortcutHint: menus.previousFrameKey.tooltip; Accessible.name: menus.previousFrameKey.label; enabled: editor.position > 0; onClicked: timeline.stepFrame(-1) }
+                            CutButton { objectName: "play"; shortcutHint: menus.playKey.tooltip; text: editor.playing ? "Pause" : "Play"; toolIcon: editor.playing ? "pause" : "play"; enabled: editor.duration > 0; onClicked: editor.togglePlayback() }
+                            CutButton { toolIcon: "next"; shortcutHint: menus.nextFrameKey.tooltip; Accessible.name: menus.nextFrameKey.label; enabled: editor.position + 1 < editor.duration; onClicked: timeline.stepFrame(1) }
                             Item { Layout.fillWidth: true }
                             Label { text: window.timecode(editor.duration); color: window.muted; font.family: "Menlo"; font.pixelSize: 12 }
                         }
@@ -886,15 +1080,22 @@ ApplicationWindow {
                 id: captionsPanel
                 host: window
                 editCaptionSequence: editCaptionKey.sequence
+                deleteHint: menus.deleteKey.tooltip
+                onSelectedIdChanged: {
+                    if (selectedId) {
+                        window.selectedAsset = -1
+                        editor.select("")
+                    }
+                }
                 importAction: importCaptionsAction
                 exportAction: exportCaptionsAction
-                visible: window.captionsOpen
+                visible: window.captionsOpen && !window.previewExpanded
                 Layout.preferredWidth: 280
                 Layout.fillHeight: true
             }
 
             Rectangle {
-                visible: !window.captionsOpen
+                visible: !window.captionsOpen && !window.previewExpanded
                 Layout.preferredWidth: 258
                 Layout.fillHeight: true
                 color: "#211b2b"
@@ -963,9 +1164,13 @@ ApplicationWindow {
                                     id: volumeField
                                     objectName: "volumeField"
                                     to: 200
-                                    visible: window.selected.kind === "Video" || window.selected.kind === "Audio"
+                                    visible: !!window.selected.supportsAudio
                                     Accessible.name: "Clip volume percentage"
                                 }
+                                Label { text: qsTr("Fade in (s)"); color: window.muted; visible: audioIn.visible }
+                                AudioTime { id: audioIn; objectName: "audioIn"; Accessible.name: qsTr("Sound fade in, seconds") }
+                                Label { text: qsTr("Fade out (s)"); color: window.muted; visible: audioOut.visible }
+                                AudioTime { id: audioOut; objectName: "audioOut"; Accessible.name: qsTr("Sound fade out, seconds") }
                             }
                             TextArea {
                                 id: titleField
@@ -984,7 +1189,8 @@ ApplicationWindow {
                                 onClicked: {
                                     forceActiveFocus()
                                     editor.editSelection(startField.value, sourceField.value, lengthField.value,
-                                                         window.selected.track, volumeField.value, titleField.text)
+                                                         window.selected.track, volumeField.value, titleField.text,
+                                                         audioIn.value, audioOut.value)
                                 }
                             }
                         }
@@ -997,9 +1203,11 @@ ApplicationWindow {
                         contentWidth: availableWidth
                         clip: true
                         ClipEffects {
+                            id: clipEffects
                             width: parent.width
                             selectedClip: window.selected
                             muted: window.muted
+                            browser: library
                         }
                     }
                     Item { Layout.fillHeight: true; visible: !window.selected.id }
@@ -1009,11 +1217,20 @@ ApplicationWindow {
 
         Timeline {
             id: timeline
+            visible: !window.previewExpanded
+            deleteHint: menus.deleteKey.tooltip
+            selectedCaption: window.selectedCaption
             Layout.fillWidth: true
-            Layout.preferredHeight: editor.captions.length ? 291 : 248
+            Layout.preferredHeight: {
+                const bars = toolbarHeight + rulerHeight
+                const visibleRows = Math.floor((window.height * 0.4 - bars) / rowHeight)
+                return bars + Math.min(rowCount, Math.max(4 + captionRows, visibleRows)) * rowHeight + 6
+            }
             onAddTitle: {
                 window.captionsOpen = false
+                window.effectsOpen = false
                 editor.addTitle()
+                timeline.revealTrack(editor.selection.track)
             }
             onCaptionSelected: id => {
                 window.captionsOpen = true
@@ -1023,6 +1240,7 @@ ApplicationWindow {
         }
 
         Rectangle {
+            visible: !window.previewExpanded || editor.exporting
             Layout.fillWidth: true
             Layout.preferredHeight: 32
             color: "#241d2e"
@@ -1034,9 +1252,25 @@ ApplicationWindow {
                 Label {
                     Layout.fillWidth: true
                     text: editor.status || (editor.vertical ? "1080 × 1920" : "1920 × 1080") + "  ·  30 fps"
+                    textFormat: Text.PlainText
                     color: window.muted
-                    elide: Text.ElideRight
+                    elide: editor.statusFile ? Text.ElideMiddle : Text.ElideRight
                     font.pixelSize: 11
+                }
+                Label {
+                    objectName: "unsavedChanges"
+                    visible: editor.dirty
+                    text: qsTr("Unsaved project changes")
+                    color: window.rose
+                    font.pixelSize: 11
+                }
+                CutButton {
+                    objectName: "showInFinder"
+                    visible: Qt.platform.os === "osx" && editor.statusFile.length > 0
+                    text: qsTr("Show in Finder")
+                    shortcutHint: editor.statusFile
+                    implicitHeight: 25
+                    onClicked: editor.showInFinder()
                 }
                 ProgressBar { visible: editor.exporting; from: 0; to: 100; value: editor.progress; Layout.preferredWidth: 100 }
                 Label { visible: editor.exporting; text: editor.progress + "%"; color: window.ink; font.pixelSize: 11 }
@@ -1056,32 +1290,75 @@ ApplicationWindow {
             return event.hasUrls ? event.urls.filter(url => url.toString().startsWith("file:")) : []
         }
 
-        onEntered: drag => {
-            if ((drag.supportedActions & Qt.CopyAction) && localFiles(drag).length > 0)
-                drag.accept(Qt.CopyAction)
-            else
-                drag.accepted = false
+        function preview(event, urls) {
+            const file = urls.length === 1 && !cutkindApp.isProjectFile(urls[0]) ? urls[0] : null
+            timeline.previewFileDrop(mediaDropArea, event.x, event.y, file)
         }
-        onPositionChanged: drag => drag.accept(Qt.CopyAction)
+
+        onEntered: drag => {
+            const urls = localFiles(drag)
+            if ((drag.supportedActions & Qt.CopyAction) && urls.length > 0) {
+                preview(drag, urls)
+                drag.accept(Qt.CopyAction)
+            } else {
+                drag.accepted = false
+            }
+        }
+        onPositionChanged: drag => {
+            preview(drag, localFiles(drag))
+            drag.accept(Qt.CopyAction)
+        }
+        onExited: timeline.clearFileDrop()
         onDropped: drop => {
             const urls = localFiles(drop)
             if (!enabled || !(drop.supportedActions & Qt.CopyAction) || !urls.length) {
+                timeline.clearFileDrop()
+                drop.accepted = false
+                return
+            }
+            preview(drop, urls)
+            const placement = timeline.filePlacement
+            if (placement.frames && !placement.valid) {
+                timeline.clearFileDrop()
                 drop.accepted = false
                 return
             }
             drop.accept(Qt.CopyAction)
-            editor.importMedia(urls)
+            if (placement.frames) {
+                if (editor.placeVideoDrop(placement.start, placement.track))
+                    timeline.clipSelected()
+            } else {
+                window.openOrImport(urls)
+            }
+            timeline.clearFileDrop()
         }
     }
 
     Connections {
         target: editor
+        function onChanged() {
+            if (!editor.duration)
+                window.previewExpanded = false
+        }
+        function onTimelineItemPasted(captionId) {
+            if (captionId)
+                timeline.captionSelected(captionId)
+            else
+                timeline.clipSelected()
+            timeline.revealPaste()
+        }
         function onSelectionChanged() {
             const clip = editor.selection
+            if (clip.id) {
+                window.selectedAsset = -1
+                captionsPanel.selectedId = ""
+            }
             startField.value = clip.start || 0
             sourceField.value = clip.in || 0
             lengthField.value = clip.frames || 1
             volumeField.value = clip.volume === undefined ? 100 : clip.volume
+            audioIn.value = clip.audioIn || 0
+            audioOut.value = clip.audioOut || 0
             titleField.text = clip.text || ""
         }
     }

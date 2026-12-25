@@ -1,19 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "editor.h"
+#include <QClipboard>
 #include <QColor>
 #include <QCoreApplication>
+#include <QDateTime>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
+#include <QFileOpenEvent>
+#include <QGuiApplication>
 #include <QKeySequence>
+#include <QLocale>
 #include <QMimeData>
+#include <QNativeGestureEvent>
+#include <QPointingDevice>
 #include <QQmlApplicationEngine>
 #include <QQuickItem>
 #include <QQuickWindow>
 #include <QTest>
 #include <QTextStream>
 #include <stdexcept>
+#ifdef Q_OS_MACOS
+#include <sys/xattr.h>
+#endif
 
 namespace {
 void check(bool condition, const char *message)
@@ -64,16 +76,53 @@ QObject *named(QQuickWindow *window, const char *name)
 {
     auto control = window->findChild<QObject *>(name);
     if (!control)
-        throw std::runtime_error("Missing File menu control: " + std::string(name));
+        throw std::runtime_error("Missing menu control: " + std::string(name));
     return control;
 }
 
 void trigger(QQuickWindow *window, const char *name)
 {
     auto action = named(window, name);
-    check(action->property("enabled").toBool(), "File command is disabled.");
-    check(QMetaObject::invokeMethod(action, "trigger", Q_ARG(QObject *, nullptr)), "File command could not be triggered.");
+    if (!action->property("enabled").toBool())
+        throw std::runtime_error("Disabled menu command: " + std::string(name));
+    check(QMetaObject::invokeMethod(action, "trigger", Q_ARG(QObject *, nullptr)), "Menu command could not be triggered.");
     QCoreApplication::processEvents();
+}
+
+// Exercise the normal link handling without launching a browser or mail client.
+class AboutLinks : public QObject {
+    Q_OBJECT
+public:
+    AboutLinks()
+    {
+        QDesktopServices::setUrlHandler("https", this, "capture");
+        QDesktopServices::setUrlHandler("mailto", this, "capture");
+    }
+    ~AboutLinks() override
+    {
+        QDesktopServices::unsetUrlHandler("https");
+        QDesktopServices::unsetUrlHandler("mailto");
+    }
+    QStringList opened;
+    Q_INVOKABLE void capture(const QUrl &url) { opened.append(url.toString()); }
+};
+
+void checkSavedFile(QQuickWindow *window, const cutkind::Editor &editor, const QString &path)
+{
+    const auto modified = QFileInfo(path).lastModified();
+    check(modified.isValid() && editor.statusFile() == path
+              && editor.status().contains(QLocale().toString(modified, "HH:mm:ss")),
+          "Save did not confirm the actual file and its modification time.");
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() == "cocoa") {
+        timespec used{};
+        check(getxattr(QFile::encodeName(path), "com.apple.lastuseddate#PS", &used,
+                       sizeof(used), 0, 0) == sizeof(used)
+                  && used.tv_sec == modified.toSecsSinceEpoch()
+                  && item(window, "showInFinder")->isVisible(),
+              "A saved file was missing Finder metadata or its reveal action.");
+    }
+#endif
 }
 }
 
@@ -83,21 +132,903 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
     const auto mode = args.at(3);
     auto window = qobject_cast<QQuickWindow *>(qml.rootObjects().first());
     const auto url = [&](const QString &name) { return QUrl::fromLocalFile(dir.filePath(name)); };
+    const auto folder = QUrl::fromLocalFile(dir.absolutePath());
+    const auto chooseExportFolder = [&](const QString &name) {
+        item(window, "exportName")->setProperty("text", name);
+        click(window, "chooseExportFolder");
+    };
     try {
         check(window && QTest::qWaitForWindowExposed(window), "The editor window did not open.");
-        if (mode == "transport-shortcuts") {
+        if (mode == "finder-save") {
+            const auto document = url("Save test #1.cutkind");
+            const auto path = document.toLocalFile();
+            const auto recovery = dir.filePath("application-state/recovery.cutkind");
+            window->setProperty("dialogSelections", QVariantMap{{"saveDialog", document}});
+            const auto checkSave = [&] {
+                check(!editor.dirty() && !QFile::exists(recovery) && !item(window, "unsavedChanges")->isVisible(),
+                      "An explicit save left unsaved project changes.");
+                checkSavedFile(window, editor, path);
+            };
+            click(window, "saveProject");
+            checkSave();
+            QFile previous(path);
+            const auto earlier = QDateTime::currentDateTime().addSecs(-3600);
+            check(previous.open(QIODevice::ReadWrite) && previous.setFileTime(earlier, QFile::FileModificationTime),
+                  "Could not prepare an older project timestamp.");
+            previous.close();
+            editor.setVertical(false);
+            check(editor.dirty() && QFile::exists(recovery)
+                      && QFileInfo(path).lastModified().toSecsSinceEpoch() == earlier.toSecsSinceEpoch()
+                      && editor.statusFile().isEmpty()
+                      && item(window, "unsavedChanges")->isVisible(),
+                  "Recovery autosave changed the project date or looked like a manual save.");
+#ifdef Q_OS_MACOS
+            check(getxattr(QFile::encodeName(recovery), "com.apple.lastuseddate#PS", nullptr, 0, 0, 0) < 0,
+                  "Recovery files should not appear in Finder Recents.");
+#endif
+            QTest::keySequence(window, QKeySequence(QKeySequence::Save));
+            checkSave();
+            check(QFileInfo(path).lastModified() > earlier && editor.openProject(document) && !editor.vertical(),
+                  "The Save shortcut did not update the project on disk.");
+            editor.setVertical(true);
+            trigger(window, "fileSave");
+            checkSave();
+            if (args.contains("--reveal"))
+                click(window, "showInFinder");
+            editor.undo();
+            check(editor.dirty() && editor.statusFile().isEmpty(),
+                  "Undo left a stale save confirmation.");
+            check(!editor.saveProject(url("missing-folder/failed.cutkind")) && editor.dirty()
+                      && editor.statusFile().isEmpty() && QFile::exists(recovery),
+                  "A failed save looked successful or removed recovery data.");
+            editor.discardRecovery();
+            return 0;
+        }
+        if (mode == "project-open" || mode == "project-recovery") {
+            const auto first = url("First project.cutkind");
+            const auto second = url("Second #2.CUTKIND");
+            const auto openFile = [](const QUrl &file) {
+                QFileOpenEvent event(file);
+                QCoreApplication::sendEvent(QCoreApplication::instance(), &event);
+                QCoreApplication::processEvents();
+            };
+            if (mode == "project-recovery") {
+                check(editor.recoveryAvailable(), "Missing unsaved project fixture.");
+                openFile(first);
+                check(editor.recoveryAvailable() && editor.projectUrl().isEmpty(),
+                      "Opening a project bypassed recovery.");
+                click(window, "recoverButton");
+                check(editor.dirty() && editor.projectUrl() == second && editor.vertical(),
+                      "Opening a project lost the recovered edits.");
+                click(window, "saveBeforeProjectChange");
+                check(!editor.dirty() && editor.projectUrl() == first && editor.openProject(second)
+                          && editor.vertical(), "Save did not preserve recovered edits before opening.");
+                return 0;
+            }
+            check(editor.saveProject(first), "Could not save first project.");
+            editor.setVertical(false);
+            check(editor.saveProject(second), "Could not save second project.");
+            editor.newProject();
+            openFile(second);
+            check(editor.projectUrl() == second && !editor.vertical(), "Finder did not open the project.");
+            editor.setVertical(true);
+            openFile(second);
+            openFile(QUrl("https://example.invalid/remote.cutkind"));
+            openFile(url("movie.mp4"));
+            check(editor.dirty() && window->property("pendingAction").toString().isEmpty(),
+                  "A duplicate, remote, or non-project open interrupted editing.");
+            openFile(first);
+            check(editor.dirty() && editor.projectUrl() == second, "Finder discarded unsaved changes.");
+            click(window, "cancelProjectChange");
+            check(editor.dirty() && editor.projectUrl() == second && editor.vertical(),
+                  "Cancel lost edits when opening a project from Finder.");
+            // Leave the autosave for the next launch.
+            return 0;
+        }
+        if (mode == "clip-framing") {
+            const auto fit = item(window, "fitClip");
+            const auto fill = item(window, "fillClip");
+            const auto zoom = item(window, "clipZoom");
+            check(!fit->isEnabled() && !fill->isEnabled() && !zoom->isEnabled(),
+                  "Framing needs a selected picture.");
+            editor.importMedia({url("four-five.mp4")});
+            editor.appendAsset(0);
+            const auto video = editor.selection()["id"].toString();
+            const auto monitor = item(window, "monitorImage");
+            const auto checkPreview = [&](bool filled) {
+                const auto image = window->grabWindow();
+                const auto pixel = [&](double x, double y) {
+                    const auto point = monitor->mapToScene({monitor->width() * x, monitor->height() * y});
+                    return image.pixelColor((point * image.devicePixelRatio()).toPoint());
+                };
+                // The 4:5 fixture has blue sides. Fill should crop them, never stretch them.
+                check(fit->property("selected").toBool() == !filled && fill->property("selected").toBool() == filled
+                          && pixel(.5, .5).red() > 200
+                          && (filled ? pixel(.5, .05).red() > 200 && pixel(.05, .5).red() > 200
+                                     : pixel(.5, .05).red() < 20 && pixel(.05, .5).blue() > 200),
+                      "Fit/Fill did not match the visible framing.");
+            };
+            click(window, "fitClip");
+            checkPreview(false);
+            const auto fitEstimate = editor.exportSummary("mp4", 0, false, QSize(720, 1280))["estimate"];
+            window->grabWindow().save(dir.filePath("fit.png"));
+            click(window, "fillClip");
+            checkPreview(true);
+            check(fitEstimate.isValid() && fitEstimate != editor.exportSummary("mp4", 0, false, QSize(720, 1280))["estimate"],
+                  "Estimated size ignored the black bars around a fitted video.");
+            window->grabWindow().save(dir.filePath("fill.png"));
+            click(window, "undo");
+            checkPreview(false);
+            click(window, "redo");
+            checkPreview(true);
+            const auto saved = url("framing.cutkind");
+            check(editor.saveProject(saved) && editor.openProject(saved), "Could not reopen the framed clip.");
+            editor.select(editor.clips().last().toMap()["id"].toString());
+            check(!fit->isEnabled() && !fill->isEnabled() && !zoom->isEnabled(),
+                  "Audio exposed picture framing.");
+            editor.select(video);
+            click(window, "fillClip");
+            check(!editor.dirty(), "Reselecting Fill changed the project.");
+            checkPreview(true);
+            const auto initialHeight = monitor->height();
+            click(window, "expandPreview");
+            check(monitor->height() > initialHeight && !item(window, "timelineScroller")->isVisible(),
+                  "The preview did not expand into the editor window.");
+            checkPreview(true);
+            window->grabWindow().save(dir.filePath("expanded.png"));
+            QTest::keyClick(window, Qt::Key_Right);
+            QTest::keyClick(window, Qt::Key_Backspace);
+            QTest::keyClick(window, Qt::Key_Escape);
+            check(waitFor([&] { return monitor->height() == initialHeight; }, 1000)
+                      && editor.position() == 1 && editor.selection()["id"] == video
+                      && !editor.dirty() && !editor.canUndo(), "Expanded preview changed the project or failed to restore.");
+            const auto center = monitor->mapToScene({monitor->width() / 2, monitor->height() / 2});
+            QTest::mouseDClick(window, Qt::LeftButton, {}, center.toPoint());
+            check(waitFor([&] { return monitor->height() > initialHeight; }, 1000),
+                  "Double-click did not expand the preview.");
+            click(window, "expandPreview");
+            check(monitor->height() == initialHeight, "Back to editor did not restore the preview.");
+            editor.exportVideo(folder, "filled.mp4", "mp4", 540);
+            check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.status().contains("Exported"),
+                  "Failed to export a filled clip.");
+            click(window, "fitClip");
+            checkPreview(false);
+            const auto checkZoom = [&](int percent) {
+                check(editor.framingAtPlayhead()["zoom"].toInt() == percent
+                          && zoom->property("value").toInt() == percent
+                          && item(window, "framingZoom")->property("value").toInt() == percent,
+                      "Clip zoom and framing controls disagree.");
+            };
+            click(window, "zoomInClip");
+            checkZoom(110);
+            click(window, "zoomOutClip");
+            checkZoom(100);
+            const auto at = [&](double fraction) {
+                return zoom->mapToScene({zoom->width() * fraction, zoom->height() / 2}).toPoint();
+            };
+            QTest::mousePress(window, Qt::LeftButton, {}, at(.25));
+            QTest::mouseMove(window, at(.6));
+            QTest::mouseRelease(window, Qt::LeftButton, {}, at(1));
+            QTest::qWait(80);
+            checkZoom(400);
+            check(!item(window, "zoomInClip")->isEnabled(), "Clip zoom exceeded its upper limit.");
+            click(window, "undo");
+            checkZoom(100);
+            checkPreview(false);
+            click(window, "redo");
+            checkZoom(400);
+            click(window, "resetClipZoom");
+            checkZoom(100);
+            checkPreview(false);
+            click(window, "zoomInClip");
+            click(window, "zoomInClip");
+            const auto zoomed = url("zoomed.cutkind");
+            check(editor.saveProject(zoomed) && editor.openProject(zoomed), "Could not reopen a zoomed clip.");
+            editor.select(video);
+            editor.seek(29);
+            QTest::qWait(80);
+            checkZoom(120);
+            const auto image = window->grabWindow();
+            const auto red = [&](double x, double y) {
+                const auto point = monitor->mapToScene({monitor->width() * x, monitor->height() * y});
+                return image.pixelColor((point * image.devicePixelRatio()).toPoint()).red();
+            };
+            // 120% Fit retains narrow bars and blue edges, unlike either 100% Fit or Fill.
+            check(!editor.selection()["fill"].toBool() && red(.5, .04) < 20 && red(.5, .11) > 200
+                      && red(.025, .5) < 20 && red(.09, .5) > 200,
+                  "Preview did not magnify the selected clip around its centre.");
+            image.save(dir.filePath("zoomed.png"));
+            editor.exportVideo(folder, "zoomed.mp4", "mp4", 540);
+            check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.status().contains("Exported"),
+                  "Failed to export a zoomed clip.");
+
+            window->resize(window->minimumWidth(), window->height());
+            editor.setClipFraming(true, 12, -8, 140, false);
+            QTest::qWait(80);
+            click(window, "zoomInClip");
+            checkZoom(150);
+            check(editor.selection()["fill"].toBool() && editor.framingAtPlayhead()["x"] == 12
+                      && editor.framingAtPlayhead()["y"] == -8,
+                  "Zoom changed Fill or the picture position.");
+            editor.seek(20);
+            editor.setClipFraming(true, -4, 4, 190, true);
+            editor.seek(10);
+            checkZoom(170);
+            click(window, "zoomInClip");
+            checkZoom(180);
+            check(editor.framingAtPlayhead()["keyed"].toBool() && editor.framingAtPlayhead()["x"] == 4
+                      && editor.framingAtPlayhead()["y"] == -2,
+                  "Zoom lost the interpolated picture position.");
+            editor.seekFramingKey(false);
+            checkZoom(150);
+            editor.seek(20);
+            checkZoom(190);
+            editor.discardRecovery();
+            return 0;
+        }
+        if (mode == "clip-pan") {
+            if (QGuiApplication::platformName() == "cocoa") {
+                window->requestActivate();
+                check(QTest::qWaitForWindowActive(window), "The preview window did not receive keyboard focus.");
+            }
+            editor.setVertical(false);
+            editor.importMedia({url("corners.mp4")});
+            editor.appendAsset(0);
+            const auto video = editor.selection()["id"].toString();
+            const auto pan = item(window, "clipPan");
+            check(!pan->property("enabled").toBool(), "An uncropped picture was draggable.");
+            editor.seek(12);
+            QTest::qWait(80);
+            const auto at = [&](double x, double y) {
+                return pan->mapToScene({pan->width() * x, pan->height() * y}).toPoint();
+            };
+            const auto blue = [&](double x, double y) {
+                const auto image = window->grabWindow();
+                return image.pixelColor(at(x, y) * image.devicePixelRatio()).blue() > 200;
+            };
+            const auto offsets = [&](int x, int y, int zoom) {
+                const auto key = editor.framingAtPlayhead();
+                if (key["x"] == x && key["y"] == y && key["zoom"] == zoom)
+                    return true;
+                qWarning() << "Expected framing" << x << y << zoom << "got" << key
+                           << "preview centre" << at(.5, .5) << "active window" << window->isActive();
+                return false;
+            };
+            const QPointingDevice trackpad("Trackpad", 1001, QInputDevice::DeviceType::TouchPad,
+                                          QPointingDevice::PointerType::Finger,
+                                          QInputDevice::Capability::Position, 5, 1);
+            const auto gesture = [&](Qt::NativeGestureType type, const QPoint &point, double value = 0.) {
+                QNativeGestureEvent event(type, &trackpad, 0, point, point, window->mapToGlobal(point), value, {});
+                QCoreApplication::sendEvent(window, &event);
+                QTest::qWait(30);
+            };
+            const auto pinch = [&](const QPoint &point, double delta) {
+                gesture(Qt::BeginNativeGesture, point);
+                gesture(Qt::ZoomNativeGesture, point, delta);
+                gesture(Qt::EndNativeGesture, point);
+            };
+            pinch({20, 20}, 1.);
+            check(offsets(0, 0, 100), "Pinching outside the preview edited the clip.");
+            const auto focus = at(.25, .75);
+            gesture(Qt::BeginNativeGesture, focus);
+            gesture(Qt::ZoomNativeGesture, focus, .25);
+            gesture(Qt::ZoomNativeGesture, focus, .6);
+            check(offsets(0, 0, 100) && blue(.65, .35)
+                      && item(window, "clipZoom")->property("value").toInt() == 200,
+                  "Pinching did not show a live crop around the pointer.");
+            gesture(Qt::EndNativeGesture, focus);
+            check(offsets(25, -25, 200), "Pinch did not commit the previewed crop.");
+            click(window, "undo");
+            check(offsets(0, 0, 100) && !blue(.65, .35), "Undo did not reverse one whole pinch.");
+            click(window, "redo");
+            pinch(focus, -.5);
+            check(offsets(0, 0, 100), "Pinching inward did not restore the original framing.");
+            const auto center = at(.5, .5);
+            gesture(Qt::BeginNativeGesture, center);
+            gesture(Qt::ZoomNativeGesture, center, .5);
+            QTest::keyClick(window, Qt::Key_Escape);
+            gesture(Qt::EndNativeGesture, center);
+            check(offsets(0, 0, 100), "Escape did not cancel a pinch.");
+            pinch(center, -.9);
+            check(offsets(0, 0, 25), "Inward pinch exceeded the minimum clip zoom.");
+            click(window, "resetClipZoom");
+            pinch(center, 1.);
+            check(offsets(0, 0, 200), "Pinch zoom at the centre changed the position.");
+            const auto pull = [&] {
+                QTest::mousePress(window, Qt::LeftButton, {}, at(.1, .9));
+                QTest::mouseMove(window, at(.3, .7), 25);
+                QTest::mouseMove(window, at(.9, .1), 25);
+                QTest::qWait(80);
+            };
+            const auto release = [&] {
+                QTest::mouseRelease(window, Qt::LeftButton, {}, at(.9, .1));
+                QTest::qWait(80);
+            };
+            check(pan->property("enabled").toBool() && !blue(.8, .2), "Missing zoomed preview.");
+            pull();
+            check(blue(.8, .2) && offsets(0, 0, 200), "Drag did not preview the new crop before committing.");
+            QTest::keyClick(window, Qt::Key_Escape);
+            release();
+            check(!blue(.8, .2) && offsets(0, 0, 200), "Escape left the transient crop behind.");
+            pull();
+            release();
+            check(blue(.8, .2) && offsets(50, -50, 200), "Drag went beyond the source edges.");
+            click(window, "undo");
+            check(!blue(.8, .2) && offsets(0, 0, 200), "One drag was not one edit.");
+            click(window, "redo");
+            check(blue(.8, .2) && offsets(50, -50, 200), "Redo lost the crop.");
+            const auto saved = url("pan.cutkind");
+            check(editor.saveProject(saved) && editor.openProject(saved), "Could not reopen the crop.");
+            editor.select(video);
+            QTest::qWait(80);
+            check(blue(.8, .2) && offsets(50, -50, 200), "Reopening lost the crop.");
+            window->grabWindow().save(dir.filePath("panned.png"));
+            editor.exportVideo(folder, "panned.mp4", "mp4", 540);
+            check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.status().contains("Exported"),
+                  "Failed to export the crop.");
+
+            // Saving, reopening and exporting can resize the preview.
+            window->grabWindow();
+            pinch(at(.5, .5), 2.);
+            check(offsets(100, -100, 400), "Pinching a panned clip lost its focal point or zoom limit.");
+            pull();
+            release();
+            pull();
+            release();
+            check(offsets(150, -150, 400) && item(window, "framingX")->property("value") == 150
+                      && item(window, "framingY")->property("value") == -150,
+                  "The far corner was unreachable at maximum zoom.");
+            const auto wide = url("wide-pan.cutkind");
+            check(editor.saveProject(wide) && editor.openProject(wide), "Large offsets failed to reopen.");
+            editor.select(video);
+            check(offsets(150, -150, 400), "Large offsets failed to round-trip.");
+            click(window, "resetClipZoom");
+            check(offsets(0, 0, 100), "Reset left the panned picture outside the frame.");
+            editor.setVertical(true);
+            click(window, "fillClip");
+            QTest::mouseDClick(window, Qt::LeftButton, {}, at(.5, .5));
+            check(waitFor([&] { return window->property("previewExpanded").toBool(); }, 1000),
+                  "Drag support broke double-click to expand.");
+            QTest::qWait(80);
+            pinch(at(.5, .5), .25);
+            check(offsets(0, 0, 125) && editor.selection()["fill"].toBool(),
+                  "Pinching the expanded portrait preview changed Fill or failed to zoom.");
+            pinch(at(.5, .5), -.2);
+            pull();
+            release();
+            check(offsets(80, 0, 100) && blue(.75, .7), "Portrait Fill did not pan only the cropped axis.");
+            click(window, "expandPreview");
+            editor.setVertical(false);
+            editor.setClipFraming(true, 0, 0, 140, false);
+            editor.seek(20);
+            editor.setClipFraming(true, 10, -10, 180, true);
+            editor.seek(10);
+            pinch(at(.5, .5), .25);
+            check(offsets(6, -6, 200) && editor.framingAtPlayhead()["keyed"].toBool(),
+                  "Pinch did not zoom the current framing key.");
+            click(window, "undo");
+            check(offsets(5, -5, 160) && !editor.framingAtPlayhead()["keyed"].toBool(),
+                  "Undo did not restore the interpolated framing.");
+            pull();
+            release();
+            check(offsets(30, -30, 160) && editor.framingAtPlayhead()["keyed"].toBool()
+                      && editor.selection()["fill"].toBool(), "Drag did not edit the current framing key.");
+            editor.seek(0);
+            check(offsets(0, 0, 140), "Drag changed the preceding key.");
+            editor.seek(20);
+            check(offsets(10, -10, 180), "Drag changed the following key.");
+            editor.discardRecovery();
+            return 0;
+        }
+        if (mode == "export-options") {
+            editor.importMedia({url("source.mp4")});
+            editor.appendAsset(0);
+            check(editor.duration() == 30 && editor.saveProject(url("sample.cutkind")),
+                  "Could not prepare export fixture.");
+            editor.exportVideo(folder, "source.mp4");
+            check(!editor.exporting() && editor.status().contains("source media"), "Source overwrite allowed.");
+            for (const auto &invalid : {url("missing"), url("source.mp4"), QUrl{}}) {
+                editor.exportVideo(invalid, "sample");
+                check(!editor.exporting() && editor.status().contains("folder"), "Invalid folder accepted.");
+            }
+            editor.exportVideo(folder, "../outside");
+            check(!editor.exporting(), "Export path could leave the selected folder.");
+            editor.exportVideo(folder, "bad.mp4", "mov", 720);
+            check(!editor.exporting() && editor.status().contains(".mov"), "Wrong file extension accepted.");
+            editor.exportVideo(folder, "bad.xyz", "xyz", 720);
+            check(!editor.exporting(), "Unknown format accepted.");
+            editor.exportVideo(folder, "bad.mp4", "mp4", 721);
+            check(!editor.exporting(), "Invalid resolution accepted.");
+            for (const auto size : {QSize(0, 720), QSize(14, 720), QSize(640, 481), QSize(4098, 720)}) {
+                editor.exportVideo(folder, "bad.mp4", "mp4", 0, false, size);
+                check(!editor.exporting(), "Invalid custom dimensions accepted.");
+            }
+            const cutkind::VideoExport square{"mp4", 0, false, QSize(1080, 1080)};
+            check(square.estimatedBytes(false, 0) == 0
+                      && square.estimatedBytes(false, 60) > square.estimatedBytes(false, 30)
+                      && square.estimatedBytes(true, 30) == square.estimatedBytes(false, 30)
+                      && square.estimatedBytes(false, cutkind::maxFrames) > 4294967296LL,
+                  "Estimate did not track timeline length or overflowed on a long project.");
+
+            QTest::keyClick(window, Qt::Key_E, Qt::ControlModifier);
+            QTest::qWait(80);
+            check(item(window, "exportFormat_mp4")->property("selected").toBool()
+                      && item(window, "exportSize_1080")->property("selected").toBool()
+                      && item(window, "exportHigh")->property("selected").toBool(),
+                  "The export shortcut did not show the default MP4 profile.");
+            check(item(window, "exportName")->property("text") == "sample"
+                      && item(window, "chooseExportFolder")->property("text") == "Choose folder…"
+                      && named(window, "exportDialog")->property("selectedFolder").isValid(),
+                  "Export did not offer the project name and a folder picker.");
+            QTest::keyClick(window, Qt::Key_Right);
+            QTest::keyClick(window, Qt::Key_Escape);
+            check(editor.position() == 0 && !editor.exporting() && !editor.dirty()
+                      && named(window, "fileExportVideo")->property("enabled").toBool(),
+                  "Export settings did not isolate shortcuts or close cleanly.");
+
+            const QString nested = "Exports #1/Final cuts";
+            check(dir.mkpath(nested), "Could not create export destination.");
+            window->setProperty("dialogSelections", QVariantMap{{"exportDialog", url(nested)}});
+            click(window, "exportVideo");
+            click(window, "exportSize_360");
+            for (const auto name : {"", "  ", ".", "..", "../escape", "/absolute", "nested/clip", ".hidden"}) {
+                item(window, "exportName")->setProperty("text", name);
+                check(!item(window, "chooseExportFolder")->isEnabled(), "Unsafe export name accepted.");
+            }
+            const auto target = dir.filePath(nested + "/Edit #1.v2.mp4");
+            chooseExportFolder("Edit #1.v2");
+            check(waitFor([&] { return !editor.exporting(); }, 30000)
+                      && QFileInfo(target).size() > 0 && !QFile::exists(dir.filePath(nested + ".mp4")),
+                  "Video was not saved inside the chosen folder.");
+            checkSavedFile(window, editor, target);
+            const auto modified = QFileInfo(target).lastModified();
+            click(window, "exportVideo");
+            chooseExportFolder("Edit #1.v2.mp4");
+            check(!editor.exporting(), "Replacing an existing export did not ask for confirmation.");
+            click(window, "cancelReplaceExport");
+            check(!editor.exporting() && QFileInfo(target).lastModified() == modified
+                      && item(window, "exportName")->property("text") == "Edit #1.v2.mp4",
+                  "Cancel changed the existing file or lost the export name.");
+            click(window, "chooseExportFolder");
+            click(window, "replaceExport");
+            check(waitFor([&] { return !editor.exporting(); }, 30000)
+                      && QFileInfo(target).lastModified() > modified && editor.progress() == 100,
+                  "Confirmed replacement did not finish.");
+            checkSavedFile(window, editor, target);
+
+            // A new destination can appear between choosing the folder and finishing the render.
+            editor.exportVideo(folder, "late");
+            QFile late(dir.filePath("late.mp4"));
+            check(editor.exporting() && late.open(QIODevice::WriteOnly | QIODevice::NewOnly)
+                      && late.write("keep") == 4, "Could not simulate a conflicting file.");
+            late.close();
+            check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.progress() < 100
+                      && editor.statusFile().isEmpty() && late.open(QIODevice::ReadOnly) && late.readAll() == "keep",
+                  "Export replaced a new file without confirmation or reported false success.");
+
+            window->setProperty("dialogSelections", QVariantMap{{"exportDialog", folder}});
+            const auto render = [&](QString name, QString format, int size, bool compact = false) {
+                click(window, "exportVideo");
+                click(window, "exportFormat_" + format);
+                const auto preset = "exportSize_" + QString::number(size);
+                click(window, preset);
+                click(window, compact ? "exportCompact" : "exportHigh");
+                const auto dimensions = item(window, preset)->property("dimensions").toString();
+                const auto width = editor.vertical() ? size : size * 16 / 9;
+                const auto height = editor.vertical() ? size * 16 / 9 : size;
+                check(dimensions == QString("%1 × %2").arg(width).arg(height),
+                      "Resolution label did not follow project orientation.");
+                check(item(window, "exportSuffix")->property("text") == "." + format,
+                      "Export suffix did not follow the selected format.");
+                if (format == "webm")
+                    window->grabWindow().save(dir.filePath("options.png"));
+                chooseExportFolder(name);
+                if (!name.contains('.'))
+                    name += "." + format;
+                check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.progress() == 100
+                          && editor.status().startsWith("Exported") && QFile::exists(dir.filePath(name)),
+                      "Export did not finish with the chosen format.");
+            };
+            render("portrait", "mov", 720);
+            render("mobile.webm", "webm", 360, true);
+            render("tall.mkv", "mkv", 1440);
+
+            const auto estimate = [&] { return item(window, "exportEstimate")->property("text").toString(); };
+            const auto enterPixels = [&](const QString &field, QString digits) {
+                click(window, field);
+                QTest::keySequence(window, QKeySequence::SelectAll);
+                QTest::keyClick(window, Qt::Key_Backspace);
+                for (const auto digit : digits)
+                    QTest::keyClick(window, Qt::Key(Qt::Key_0 + digit.digitValue()));
+                QTest::qWait(30);
+            };
+            const auto finishCustom = [&](QString name) {
+                check(item(window, "exportCustom")->property("selected").toBool() && estimate() != "—",
+                      "Valid dimensions did not activate Custom and show an estimate.");
+                QTextStream(stdout) << name << " estimated at " << estimate() << Qt::endl;
+                chooseExportFolder(name);
+                check(waitFor([&] { return !editor.exporting(); }, 30000)
+                          && editor.status().startsWith("Exported") && QFile::exists(dir.filePath(name)),
+                      "Custom export failed.");
+            };
+            click(window, "exportVideo");
+            click(window, "exportFormat_mp4");
+            click(window, "exportSize_1080");
+            const auto fullHd = estimate();
+            check(item(window, "exportWidth")->property("text") == "1080"
+                      && item(window, "exportHeight")->property("text") == "1920" && fullHd != "—",
+                  "Preset did not populate dimensions and estimate.");
+            for (const auto value : {"", "1", "725", "5000"}) {
+                enterPixels("exportHeight", value);
+                check(!item(window, "chooseExportFolder")->isEnabled() && estimate() == "—"
+                          && item(window, "exportSizeHint")->isVisible(),
+                      "Invalid dimensions allowed export or kept a stale estimate.");
+            }
+            enterPixels("exportHeight", "1080");
+            const auto squareEstimate = estimate();
+            check(squareEstimate != fullHd && item(window, "exportAspect")->property("text").toString().startsWith("1:1"),
+                  "Editing only height did not update the aspect ratio and estimate.");
+            click(window, "exportCompact");
+            check(estimate() != squareEstimate, "Quality did not update the estimate.");
+            click(window, "exportHigh");
+            click(window, "exportFormat_webm");
+            check(estimate() != squareEstimate, "Codec did not update the estimate.");
+            click(window, "exportFormat_mp4");
+            check(estimate() == squareEstimate, "Restoring the settings did not restore the estimate.");
+            finishCustom("square.mp4");
+            click(window, "exportVideo");
+            check(estimate() == squareEstimate, "Reopening lost the custom dimensions.");
+            click(window, "exportCustom");
+            enterPixels("exportWidth", "1000");
+            enterPixels("exportHeight", "1250");
+            check(item(window, "exportAspect")->property("text").toString().startsWith("4:5"),
+                  "Custom portrait display aspect is incorrect.");
+            window->grabWindow().save(dir.filePath("custom.png"));
+            finishCustom("portrait-custom.mp4");
+            click(window, "exportVideo");
+            click(window, "exportFormat_mov");
+            enterPixels("exportWidth", "854");
+            enterPixels("exportHeight", "480");
+            finishCustom("landscape-custom.mov");
+            check(!editor.dirty() && editor.vertical(), "Export settings changed the project.");
+            editor.setVertical(false);
+            render("wide.MOV", "mov", 540);
+            render("high.mp4", "mp4", 1080);
+            render("compact.mp4", "mp4", 1080, true);
+            render("uhd.mp4", "mp4", 2160);
+            editor.undo();
+            check(editor.vertical() && editor.canRedo(), "Export changed the undo history.");
+            editor.discardRecovery();
+            return 0;
+        }
+        if (mode == "menu-bar") {
+            for (const char *name : {"fileMenu", "editMenu", "clipMenu", "timelineMenu", "playbackMenu",
+                                     "captionsMenu", "viewMenu", "windowMenu", "helpMenu"})
+                check(!named(window, name)->property("title").toString().isEmpty(), "Missing menu title.");
+            for (const char *name : {"editUndo", "editCut", "clipSplit", "clipEffect", "playPause",
+                                     "captionAdd", "viewPreview", "timelineFit"})
+                check(!named(window, name)->property("enabled").toBool(), "Empty project command was enabled.");
+            AboutLinks links;
+            trigger(window, "aboutCutkind");
+            const auto about = named(window, "aboutDialog");
+            check(about->property("visible").toBool() && !window->property("fileCommandsAvailable").toBool(),
+                  "About Cutkind did not isolate editor commands.");
+            check(window->grabWindow().save(dir.filePath("about.png")), "Missing About screenshot.");
+            for (const char *name : {"aboutWebsite", "aboutSupport", "aboutDaira", "aboutReefDiary",
+                                     "aboutMoneyDiary", "aboutKira"})
+                click(window, name);
+            check(links.opened == QStringList{"https://tharatech.io/", "mailto:info@tharatech.io",
+                                              "https://tharatech.io/daira/", "https://reefdiary.io/",
+                                              "https://moneydiary.io/", "https://kiracrm.io/"},
+                  "About Cutkind opened the wrong links.");
+            click(window, "closeAbout");
+            check(!about->property("visible").toBool() && !editor.dirty(), "About failed to close cleanly.");
+            trigger(window, "aboutCutkind");
+            item(window, "aboutSupport")->forceActiveFocus(Qt::TabFocusReason);
+            QTest::keyClick(window, Qt::Key_Return);
+            check(links.opened.size() == 7 && links.opened.last() == "mailto:info@tharatech.io",
+                  "Keyboard activation did not open the support address.");
+            QTest::keyClick(window, Qt::Key_Escape);
+            check(!about->property("visible").toBool() && window->property("fileCommandsAvailable").toBool(),
+                  "Escape did not restore editor commands after About.");
+        }
+        if (mode == "transport-shortcuts" || mode == "edit-shortcuts" || mode == "menu-bar") {
             const auto still = [&](const QString &name, Qt::GlobalColor color) {
                 QImage image(320, 568, QImage::Format_RGB32);
                 image.fill(color);
                 const auto path = dir.filePath(name);
-                check(image.save(path), "Could not write a transport fixture.");
+                check(image.save(path), "Could not write a shortcut fixture.");
                 return QUrl::fromLocalFile(path);
             };
             editor.importMedia({still("red.png", Qt::red), still("blue.png", Qt::blue)});
             editor.appendAsset(0);
             editor.appendAsset(1);
-            check(editor.duration() == 180, "Transport timeline did not load.");
+            check(editor.duration() == 180, "Shortcut timeline did not load.");
+        }
+        if (mode == "menu-bar") {
+            if (args.contains("--interactive"))
+                return QCoreApplication::exec();
+            const auto run = [&](const char *name) { trigger(window, name); };
+            const auto enabled = [&](const char *name) { return named(window, name)->property("enabled").toBool(); };
+            const auto checked = [&](const char *name) { return named(window, name)->property("checked").toBool(); };
+            const auto timeline = item(window, "timeline");
+            const auto selected = editor.selection()["id"].toString();
+            run("aboutCutkind");
+            check(!enabled("playPause") && !enabled("fileClose"), "About left project commands active.");
+            QTest::keySequence(window, QKeySequence(QKeySequence::Close));
+            check(!named(window, "aboutDialog")->property("visible").toBool() && enabled("playPause")
+                      && editor.selection()["id"].toString() == selected && editor.duration() == 180,
+                  "Closing About changed the active project.");
+            check(!enabled("clipSplit") && enabled("clipTransition"), "Invalid commands at a clip boundary.");
+            run("timelineEnd");
+            check(editor.position() == 179 && !enabled("nextFrame"), "End missed the last frame.");
+            run("previousEdit");
+            check(editor.position() == 90, "Previous edit skipped a cut.");
+            run("timelineStart");
+            run("nextEdit");
+            run("nextFrame");
+            check(editor.position() == 91 && enabled("clipSplit"), "Navigation did not update the split action.");
+            run("previousFrame");
+            editor.seek(120);
+            QTest::keySequence(window, QKeySequence("Ctrl+B"));
+            check(editor.clips().size() == 3 && editor.selection()["start"] == 120, "Split shortcut failed.");
+            run("editUndo");
+            run("editRedo");
+            check(editor.clips().size() == 3, "Menu redo failed.");
+            run("editUndo");
+            editor.select(selected);
+            run("clipTrimStart");
+            check(editor.selection()["start"] == 120, "Menu trim failed.");
+            run("previousEdit");
+            check(editor.position() == 90, "Navigation skipped the end of a clip before a gap.");
+            run("editUndo");
+            editor.select(selected);
+            run("editCut");
+            check(editor.clips().size() == 1 && enabled("editPaste"), "Cut did not retain the clip.");
+            run("editPaste");
+            check(editor.clips().size() == 2 && editor.selection()["name"] == "blue.png", "Paste lost the cut clip.");
+            run("editDuplicate");
+            run("editRipple");
+            check(editor.duration() == 180, "Duplicate or ripple delete failed.");
+            editor.select(editor.clips().last().toMap()["id"].toString());
+            run("clipFill");
+            check(editor.selection()["fill"].toBool() && checked("clipFill"), "Fill was not reflected in the menu.");
+            run("clipFit");
+            run("clipTransition");
+            check(named(window, "effectBrowser")->property("transitions").toBool() && !enabled("editCut"),
+                  "Transition picker did not block edits.");
+            click(window, "closeLibrary");
+            run("clipEffect");
+            check(!named(window, "effectBrowser")->property("transitions").toBool(), "Wrong effects picker.");
+            click(window, "closeLibrary");
+            run("timelineAudioTrack");
+            run("timelineVideoTrack");
+            run("timelineLandscape");
+            check(editor.tracks().size() == 6 && !editor.vertical() && checked("timelineLandscape"),
+                  "Timeline commands failed.");
+            run("timelinePortrait");
+            run("timelinePortrait");
+            check(editor.vertical() && checked("timelinePortrait") && !checked("timelineLandscape"),
+                  "Reselecting the current aspect ratio cleared the menu checkmark.");
+            run("timelineSnap");
+            check(!timeline->property("snapping").toBool() && !checked("timelineSnap"), "Snap was out of sync.");
+            QTest::keyClick(window, Qt::Key_S);
+            check(checked("timelineSnap"), "Snap shortcut failed.");
+            run("timelineZoomIn");
+            check(timeline->property("pixels").toReal() > 3.4, "Timeline zoom failed.");
+            run("timelineZoomOut");
+            run("timelineFit");
+            check(timeline->property("pixels").toReal() * editor.duration() <= item(window, "timelineScroller")->width(),
+                  "Zoom to fit left clips outside the window.");
+            run("viewPreview");
+            check(window->property("previewExpanded").toBool() && !enabled("editDelete") && enabled("playPause"),
+                  "Expanded preview did not isolate editing from transport.");
+            run("viewPreview");
+            run("timelineStart");
+            run("captionAdd");
+            run("captionPunch");
+            run("captionVisible");
+            check(editor.captions().size() == 1 && editor.captionStyle() == 1 && !editor.captionsVisible(),
+                  "Caption menu did not update the project.");
+            run("captionClean");
+            run("captionVisible");
+            run("editCut");
+            check(editor.captions().isEmpty() && editor.clips().size() == 2, "Cut removed the wrong selection.");
+            run("editPaste");
+            check(editor.captions().size() == 1, "Paste did not restore a caption.");
+            run("timelineTitle");
+            const auto title = item(window, "titleField");
+            title->forceActiveFocus();
+            run("selectAllText");
+            run("editCut");
+            check(title->property("text").toString().isEmpty() && editor.clips().size() == 3,
+                  "Menu Cut did not stay in the title field.");
+            run("editPaste");
+            check(title->property("text") == "Your title", "Menu Paste did not stay in text.");
+            timeline->forceActiveFocus();
+            run("windowEffects");
+            check(window->property("effectsOpen").toBool(), "Effects inspector did not open.");
+            run("windowInspector");
+            run("windowCaptions");
+            check(item(window, "captionPanelContent")->isVisible(), "Captions panel did not open.");
+            run("helpShortcuts");
+            check(named(window, "shortcutOverlay")->property("visible").toBool() && !enabled("timelineTitle"),
+                  "Keyboard guide did not isolate editing.");
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTest::qWait(100);
+            click(window, "assetDrag0");
+            check(!enabled("editCut") && !enabled("editDelete") && enabled("editCopy"), "Referenced media was removable.");
+            run("appendMedia");
+            check(editor.clips().size() == 4, "Media menu did not append the selected asset.");
+            check(editor.saveProject(url("menus.cutkind")) && editor.openProject(url("menus.cutkind"))
+                      && editor.clips().size() == 4 && editor.captions().size() == 1 && editor.tracks().size() == 6,
+                  "Menu edits did not survive save and reopen.");
+            return 0;
+        }
+        if (mode == "edit-shortcuts") {
+            const auto press = [&](Qt::Key key) { QTest::keyClick(window, key); };
+            const auto copy = [&] { QTest::keySequence(window, QKeySequence::Copy); };
+            const auto paste = [&] { QTest::keySequence(window, QKeySequence::Paste); };
+            const auto clickTimeline = [&](int frame, int y) {
+                const auto point = item(window, "timelineScroller")->mapToScene({frame * 3.4, qreal(y)});
+                QTest::mouseClick(window, Qt::LeftButton, {}, point.toPoint());
+                QTest::qWait(70);
+            };
+            editor.select(editor.clips().first().toMap().value("id").toString());
+            editor.editSelection(0, 0, 30, 1, 100, {});
+            editor.setClipImageAdjustments(12, 5, -7);
+            const auto original = editor.selection();
+            const auto originalClips = editor.clips();
+            const auto hint = item(window, "deleteClip")->property("shortcutHint").toString();
+            check(hint.contains("Backspace") && hint.contains("Delete"), "Missing delete shortcut hints.");
+            copy();
+            editor.seek(35);
+            QTest::keyClick(window, Qt::Key_Question, Qt::ShiftModifier);
+            press(Qt::Key_Delete);
+            paste();
+            check(named(window, "shortcutOverlay")->property("visible").toBool()
+                      && editor.clips().size() == 2 && editor.selection() == original,
+                  "The shortcut overlay did not block timeline edits.");
+            press(Qt::Key_Escape);
+            press(Qt::Key_Backspace);
+            check(editor.clips().size() == 1 && editor.clips().first().toMap().value("start") == 90,
+                  "Backspace did not delete the selected clip without moving the next clip.");
+            editor.undo();
+            editor.seek(35);
+            paste();
+            const auto pasted = editor.selection();
+            check(editor.clips().size() == 3 && pasted.value("id") != original.value("id")
+                      && pasted.value("name") == "red.png" && pasted.value("start") == 35
+                      && pasted.value("frames") == 30 && pasted.value("brightness") == 12,
+                  "Paste did not select a new copy at the playhead with its trim and effects.");
+            paste();
+            check(editor.clips().size() == 4 && editor.selection().value("start") == 180
+                      && editor.clips().at(1).toMap().value("start") == 90,
+                  "Repeated paste overwrote a clip or did not find the next free space.");
+            editor.undo();
+            editor.select(pasted.value("id").toString());
+            press(Qt::Key_Delete);
+            check(editor.clips() == originalClips,
+                  "Forward Delete did not remove only the pasted clip.");
 
+            editor.seek(0);
+            editor.addTitle();
+            editor.editSelection(0, 0, 30, 3, 100, "Intro");
+            const auto title = item(window, "titleField");
+            title->forceActiveFocus();
+            title->setProperty("cursorPosition", 2);
+            press(Qt::Key_Backspace);
+            press(Qt::Key_Delete);
+            check(title->property("text") == "Iro" && editor.clips().size() == 3,
+                  "Delete keys did not stay in the title field.");
+            QTest::keySequence(window, QKeySequence::SelectAll);
+            copy();
+            press(Qt::Key_Right);
+            paste();
+            check(title->property("text") == "IroIro" && editor.clips().size() == 3,
+                  "Copy and paste did not stay in the title field.");
+            clickTimeline(10, 45); // Title track
+            copy();
+            editor.seek(65);
+            paste();
+            check(editor.clips().size() == 4 && editor.selection().value("text") == "Intro"
+                      && editor.selection().value("start") == 65 && editor.selection().value("frames") == 30,
+                  "Clicking the title did not return shortcut focus to the timeline.");
+
+            const auto clips = editor.clips();
+            editor.seek(0);
+            click(window, "captionsPanel");
+            if (!editor.whisperAvailable())
+                check(item(window, "captionModelStatus")->property("text").toString().contains("whisper.cpp"),
+                      "The panel should identify the missing transcription tool before asking for a model.");
+            click(window, "addCaption");
+            click(window, "captionCue0");
+            const auto first = editor.captions().first().toMap();
+            copy();
+            editor.seek(80);
+            paste();
+            const auto cues = editor.captions();
+            check(cues.size() == 2 && cues.last().toMap().value("id") != first.value("id")
+                      && cues.last().toMap().value("text") == first.value("text")
+                      && cues.last().toMap().value("start") == 80 && cues.last().toMap().value("end") == 140,
+                  "The copied caption did not retain its content and duration.");
+            press(Qt::Key_Backspace);
+            check(editor.captions().size() == 1 && editor.captions().first().toMap() == first
+                      && editor.clips() == clips, "Deleting a pasted caption affected other items.");
+            clickTimeline(12, 45); // Caption row
+            auto captionText = item(window, "captionText");
+            captionText->forceActiveFocus();
+            QTest::keySequence(window, QKeySequence::SelectAll);
+            press(Qt::Key_Backspace);
+            check(captionText->property("text").toString().isEmpty() && editor.captions().size() == 1,
+                  "Backspace removed the cue instead of its selected text.");
+            clickTimeline(12, 45);
+            press(Qt::Key_Delete);
+            check(editor.captions().isEmpty() && editor.clips() == clips, "Caption row did not receive Delete.");
+
+            editor.newProject();
+            auto files = new QMimeData;
+            files->setUrls({url("red.png"), url("blue.png"), url("red.png"),
+                            QUrl("https://example.invalid/remote.png")});
+            QGuiApplication::clipboard()->setMimeData(files);
+            paste();
+            check(editor.media().size() == 2 && editor.clips().isEmpty() && editor.status().isEmpty(),
+                  "File paste did not import just the distinct local files into Media.");
+            QTest::qWait(70);
+            click(window, "assetDrag0");
+            press(Qt::Key_Down);
+            copy();
+            clickTimeline(10, 12); // Ruler
+            paste();
+            check(editor.clips().size() == 1 && editor.selection().value("name") == "blue.png",
+                  "Copying from Media did not paste the selected asset onto the timeline.");
+            QTest::qWait(70);
+            click(window, "assetDrag1");
+            press(Qt::Key_Backspace);
+            check(editor.media().size() == 2 && editor.clips().size() == 1,
+                  "Removing in-use media damaged the timeline.");
+            click(window, "assetDrag0");
+            press(Qt::Key_Delete);
+            check(editor.media().size() == 1 && editor.media().first().toMap().value("name") == "blue.png"
+                      && editor.clips().size() == 1 && editor.clips().first().toMap().value("name") == "blue.png"
+                      && QFile::exists(dir.filePath("red.png")),
+                  "Deleting unused media did not preserve file and timeline references.");
+            editor.undo();
+            check(editor.media().size() == 2 && editor.clips().size() == 1
+                      && editor.clips().first().toMap().value("name") == "blue.png",
+                  "Undo did not restore the Media bin and its clip references.");
+            editor.redo();
+            paste();
+            check(editor.clips().size() == 2 && editor.selection().value("name") == "blue.png",
+                  "Media clipboard used a stale bin index after deletion.");
+            check(editor.saveProject(url("paste.cutkind")) && editor.openProject(url("paste.cutkind"))
+                      && editor.clips().size() == 2 && editor.media().size() == 1
+                      && editor.clips().last().toMap().value("name") == "blue.png",
+                  "Reopening the project lost the pasted media references.");
+            check(editor.addVideoTrack(), "Could not create a video track.");
+            const auto videoTrack = editor.tracks().at(1).toMap().value("id").toInt();
+            check(editor.placeAsset(0, 0, videoTrack), "Could not populate the video track.");
+            copy();
+            paste();
+            check(editor.selection().value("track") == videoTrack && editor.selection().value("start") == 90,
+                  "Paste on an added track did not keep the source track.");
+            editor.newProject();
+            paste();
+            check(editor.clips().size() == 1 && editor.media().size() == 1
+                      && editor.selection().value("name") == "blue.png"
+                      && editor.selection().value("track") == cutkind::Track::Video,
+                  "Paste did not resolve the source and compatible track in a fresh project.");
+            editor.undo();
+            check(editor.clips().isEmpty() && editor.media().isEmpty(), "Paste was not one undoable edit.");
+            for (int i = 0; i < 6; ++i)
+                paste();
+            const auto scroller = item(window, "timelineScroller");
+            const auto head = item(window, "timelinePlayhead")->x() - scroller->property("contentX").toReal();
+            check(editor.clips().size() == 6 && head >= 0 && head < scroller->width(),
+                  "Pasting beyond the visible timeline left the new clip out of view.");
+            return 0;
+        }
+        if (mode == "transport-shortcuts") {
             const auto press = [&](Qt::Key key) { QTest::keyClick(window, key); };
             const auto playhead = item(window, "timelinePlayhead");
             const auto monitor = item(window, "monitorImage");
@@ -194,21 +1125,75 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                   "Question mark did not reach the title field.");
             return 0;
         }
-        if (mode == "media-drag") {
-            editor.importMedia({url("clip-a.mp4"), url("bed.wav"), url("still.png")});
-            check(editor.media().size() == 3, "Timeline drag fixtures did not import.");
-            QTest::qWait(70);
+        const auto trackPoint = [&](int frame, int track) {
+            const auto scroller = item(window, "timelineScroller");
+            const auto timeline = item(window, "timeline");
+            const auto x = frame * timeline->property("pixels").toReal() - scroller->property("contentX").toReal();
+            auto header = item(window, "trackHeader" + QString::number(track));
+            const auto y = header->mapToItem(scroller, {0, header->height() / 2}).y();
+            check(y > timeline->property("rulerHeight").toReal() && y < scroller->height(),
+                  "Target track is outside the timeline viewport.");
+            return scroller->mapToScene({x, y}).toPoint();
+        };
+        if (mode == "track-visibility") {
+            editor.importMedia({url("with-audio.mp4")});
+            editor.appendAsset(0);
+            editor.seek(12);
+            const auto clips = editor.clips();
+            const auto monitor = item(window, "monitorImage");
+            const auto center = [&] {
+                const auto image = window->grabWindow();
+                const auto point = monitor->mapToScene({monitor->width() / 2, monitor->height() / 2});
+                return image.pixelColor((point * image.devicePixelRatio()).toPoint());
+            };
+            const auto toggle = [&](int id) { click(window, "trackVisibility" + QString::number(id)); };
+            QTest::qWait(80);
+            check(clips.size() == 2 && center().red() > 220, "Missing picture or separated audio.");
+            toggle(cutkind::Track::Video);
+            check(center().red() < 20 && !editor.selection()["trackVisible"].toBool()
+                      && editor.position() == 12 && editor.clips() == clips,
+                  "Hiding V1 failed to refresh the monitor or changed the edit.");
+            editor.undo();
+            QTest::qWait(80);
+            check(center().red() > 220, "Undo did not show V1 again.");
+            editor.redo();
+            toggle(cutkind::Track::Audio);
+            check(!editor.tracks().last().toMap()["visible"].toBool()
+                      && item(window, "trackVisibility0")->property("toolIcon") == "speakerOff",
+                  "A1 did not mute independently.");
+            check(window->grabWindow().save(dir.filePath("track-visibility.png")), "Missing visibility screenshot.");
+            toggle(cutkind::Track::Video);
+            check(center().red() > 220 && editor.clips() == clips, "Showing V1 changed the original clips.");
+            check(!editor.addCaption().isEmpty(), "Could not add a caption.");
+            QTest::qWait(80);
+            toggle(cutkind::Track::Titles);
+            check(editor.captionsVisible(), "Hiding titles also hid captions.");
+            click(window, "captionVisibility");
+            check(!editor.captionsVisible() && !item(window, "burnCaptions")->property("checked").toBool(),
+                  "The captions header and inspector disagreed.");
+            check(editor.addVideoTrack(), "Could not add V3.");
+            const auto v3 = editor.tracks().at(1).toMap()["id"].toInt();
+            toggle(v3);
+            const auto tracks = editor.tracks();
+            check(!tracks[0].toMap()["visible"].toBool() && !tracks[1].toMap()["visible"].toBool()
+                      && tracks[2].toMap()["visible"].toBool() && !tracks.last().toMap()["visible"].toBool(),
+                  "Track visibility did not follow the track IDs.");
+            cutkind::Editor restored(dir.filePath("application-state/recovery.cutkind"),
+                                     std::make_shared<cutkind::Images>());
+            restored.recover();
+            check(restored.tracks() == tracks && !restored.captionsVisible(), "Recovery lost track visibility.");
+            const auto saved = url("visibility.cutkind");
+            check(editor.saveProject(saved) && editor.openProject(saved) && editor.tracks() == tracks
+                      && !editor.captionsVisible() && editor.clips() == clips, "Reopen changed track visibility.");
+            return 0;
+        }
+        if (mode == "media-drag" || mode == "split-audio") {
             const auto source = [&](int index) {
                 auto area = item(window, "assetDrag" + QString::number(index));
                 return area->mapToScene({area->width() / 2, area->height() / 2}).toPoint();
             };
             const auto scroller = item(window, "timelineScroller");
-            const auto at = [&](int frame, int track) {
-                const auto x = frame * 3.4 - scroller->property("contentX").toReal();
-                const int captionRows = editor.captions().isEmpty() ? 0 : 1;
-                const auto y = 27.0 + (3 - track + captionRows) * 43 + 18;
-                return scroller->mapToScene({x, y}).toPoint();
-            };
+            const auto &at = trackPoint;
             const auto beginDrag = [&](int index, QPoint destination) {
                 const auto origin = source(index);
                 QTest::mousePress(window, Qt::LeftButton, {}, origin);
@@ -226,8 +1211,107 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                     && selected.value("kind").toString() == kind;
             };
 
-            beginDrag(0, at(24, 2));
             const auto ghost = item(window, "assetDropPreview");
+            if (mode == "split-audio") {
+                window->setProperty("dialogSelections", QVariantMap{
+                    {"importDialog", QVariantList{url("with-audio.mp4"), url("with-audio.mp4")}}});
+                click(window, "importMedia");
+                check(editor.media().size() == 1 && editor.media().first().toMap()["hasEmbeddedAudio"] == true
+                          && editor.clips().isEmpty(), "Import lost embedded audio or duplicated the source.");
+                beginDrag(0, at(24, 2));
+                check(ghost->isVisible() && item(window, "audioDropPreview")->isVisible(),
+                      "Drag preview did not show both streams.");
+                finishDrag(at(24, 2));
+                const auto pair = editor.clips();
+                check(pair.size() == 2 && clipMatches(2, 24, "Video")
+                          && pair[1].toMap()["track"] == 0 && pair[1].toMap()["kind"] == "Audio"
+                          && pair[1].toMap()["start"] == 24 && pair[1].toMap()["frames"] == pair[0].toMap()["frames"]
+                          && !item(window, "volumeField")->isVisible(), "Drag did not separate the two streams.");
+                click(window, "assetAction0");
+                check(editor.clips().size() == 4 && editor.tracks().size() == 5 && clipMatches(1, 0, "Video")
+                          && editor.clips().last().toMap()["track"] == 4 && editor.clips().last().toMap()["start"] == 0,
+                      "Append did not use a new audio track when A1 was busy.");
+                editor.undo();
+                check(editor.clips() == pair && editor.tracks().size() == 4, "Undo left a partial insertion.");
+                editor.redo();
+                check(editor.clips().size() == 4 && editor.tracks().size() == 5, "Redo lost the new audio track.");
+                editor.undo();
+                editor.undo();
+                QTest::qWait(70);
+                beginDrag(0, at(12, 0));
+                finishDrag(at(12, 0));
+                check(editor.clips().size() == 1 && clipMatches(0, 12, "Audio")
+                          && item(window, "volumeField")->isVisible(), "Audio-only drop failed.");
+                editor.undo();
+                click(window, "assetAction0");
+                const auto clips = editor.clips();
+                check(clips.size() == 2 && editor.duration() == 60 && clipMatches(1, 0, "Video"),
+                      "Append did not create a synchronized pair.");
+                check(window->grabWindow().save(dir.filePath("split-audio.png")), "Missing separated clips screenshot.");
+                editor.relink(0, url("clip-a.mp4"));
+                check(editor.clips() == clips && editor.status().contains("sound"), "Relink lost the audio source.");
+                editor.recover();
+                const auto saved = url("split.cutkind");
+                check(editor.clips() == clips && editor.saveProject(saved) && editor.openProject(saved)
+                          && editor.clips() == clips, "Recovery or save/reopen lost the separate streams.");
+                if (QGuiApplication::platformName() == "offscreen") {
+                    editor.copySelection(0, {});
+                    editor.paste();
+                    check(editor.clips().size() == 4 && clipMatches(1, 60, "Video"), "Media paste lost a stream.");
+                    editor.undo();
+                    for (const auto &entry : clips) {
+                        const auto part = entry.toMap();
+                        editor.select(part["id"].toString());
+                        editor.copySelection(-1, {});
+                        editor.paste();
+                        check(editor.clips().size() == 3 && clipMatches(part["track"].toInt(), 60, part["kind"].toString()),
+                              "Timeline paste did not preserve the individual stream.");
+                        editor.undo();
+                    }
+                }
+                editor.select(clips[1].toMap()["id"].toString());
+                editor.editSelection(0, 0, 30, 0, 50, {});
+                check(editor.clips().first() == clips.first() && editor.selection()["frames"] == 30,
+                      "Trimming audio changed the picture.");
+                check(editor.saveProject(saved) && editor.openProject(saved), "Could not reopen the independent trim.");
+                editor.exportVideo(folder, "split.mp4");
+                check(waitFor([&] { return !editor.exporting(); }, 30000) && editor.status().contains("Exported"),
+                      "Failed to export separate video and audio.");
+                cutkind::Project project;
+                QString error;
+                std::atomic_bool cancel = false;
+                check(cutkind::Project::load(saved.toLocalFile(), project, error)
+                          && cutkind::Engine(project, false).exportSpeechWav(dir.filePath("split.wav"), cancel, error),
+                      "Failed to render the separated audio for captions.");
+                cutkind::Project legacy;
+                legacy.assets = {{dir.filePath("with-audio.mp4"), cutkind::Kind::Video, 60}};
+                legacy.clips = {{cutkind::newId(), 0, cutkind::Track::Video, 0, 0, 60}};
+                const auto old = url("legacy.cutkind");
+                check(legacy.save(old.toLocalFile(), error) && editor.openProject(old)
+                          && editor.clips().size() == 1 && editor.clips().first().toMap()["supportsAudio"] == true,
+                      "An older combined clip lost its audio.");
+                const auto combined = editor.clips().first();
+                QTest::qWait(70);
+                beginDrag(0, at(60, 1));
+                check(item(window, "audioDropPreview")->isVisible(), "An older project's video missed the audio preview.");
+                finishDrag(at(60, 1));
+                check(editor.clips().size() == 3 && editor.clips().first() == combined
+                          && editor.clips().last().toMap()["kind"] == "Audio",
+                      "Dragging an older source required reimport or altered its original clip.");
+                editor.undo();
+                editor.importMedia({url("with-audio.mp4"), url("cover.m4a")});
+                editor.appendAsset(0);
+                check(editor.media().size() == 2 && editor.media().last().toMap()["kind"] == "Audio"
+                          && editor.clips().size() == 3 && editor.clips().first() == combined,
+                      "Reimport changed an old clip, missed audio, or treated album art as video.");
+                editor.discardRecovery();
+                QTextStream(stdout) << "Separate video and audio import, editing, recovery and export passed." << Qt::endl;
+                return 0;
+            }
+            editor.importMedia({url("clip-a.mp4"), url("bed.wav"), url("still.png")});
+            check(editor.media().size() == 3, "Timeline drag fixtures did not import.");
+            QTest::qWait(70);
+            beginDrag(0, at(24, 2));
             check(ghost->isVisible() && ghost->property("valid").toBool() && editor.clips().isEmpty(),
                   "Dragging video did not preview a valid insertion without editing the project.");
             check(window->grabWindow().save(dir.filePath("media-drag-preview.png")), "Missing media drag screenshot.");
@@ -273,8 +1357,72 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             finishDrag(at(168, 2));
             check(clipMatches(2, 168, "Video"), "The drop ignored scroll position or the caption row.");
 
+            const auto original = editor.clips();
+            editor.select({});
+            click(window, "addTrack");
+            check(window->grabWindow().save(dir.filePath("track-menu.png")), "Missing track menu screenshot.");
+            click(window, "addVideoTrack");
+            const auto withVideo = editor.tracks();
+            check(withVideo.size() == 5 && withVideo[1].toMap().value("number") == 3
+                      && withVideo[1].toMap().value("kind") == "Video" && editor.clips() == original,
+                  "Adding V3 changed the existing clips or placed it below V2.");
+            const int v3 = withVideo[1].toMap().value("id").toInt();
+            beginDrag(0, at(168, v3));
+            finishDrag(at(168, v3));
+            check(clipMatches(v3, 168, "Video"), "Overlapping video did not drop on V3.");
+            check(!editor.assetPlacement(2, 168, v3, 0).value("valid").toBool()
+                      && !editor.assetPlacement(1, 90, v3, 0).value("valid").toBool(),
+                  "V3 accepted an overlap or an audio asset.");
+
+            click(window, "addTrack");
+            click(window, "addAudioTrack");
+            const auto withAudio = editor.tracks();
+            check(withAudio.size() == 6 && withAudio.last().toMap().value("kind") == "Audio"
+                      && withAudio.last().toMap().value("number") == 2, "A2 was not added below A1.");
+            const int a2 = withAudio.last().toMap().value("id").toInt();
+            editor.undo();
+            check(editor.tracks() == withVideo && !editor.placeAsset(1, 60, a2), "Undo left a usable A2.");
+            editor.redo();
+            check(editor.tracks() == withAudio, "Redo did not restore A2.");
+            click(window, "addTrack");
+            click(window, "addAudioTrack");
+            const int a3 = editor.tracks().last().toMap().value("id").toInt();
+            check(scroller->property("contentY").toReal() > 0, "New audio tracks were not scrolled into view.");
+            beginDrag(1, at(60, a2));
+            finishDrag(at(60, a2));
+            check(clipMatches(a2, 60, "Audio") && editor.framingAtPlayhead().isEmpty(),
+                  "The scrolled A2 drop or audio effects validation failed.");
+            QTest::mousePress(window, Qt::LeftButton, {}, at(70, a2));
+            QTest::mouseMove(window, at(70, a3), 30);
+            finishDrag(at(70, a3));
+            check(clipMatches(a3, 60, "Audio"), "Could not move audio between added tracks.");
+            QTest::mouseClick(window, Qt::LeftButton, {}, scroller->mapToScene({80 * 3.4 - 121, 10}).toPoint());
+            check(editor.position() == 80, "The pinned ruler did not scrub after vertical scrolling.");
+            check(window->grabWindow().save(dir.filePath("audio-tracks.png")), "Missing audio tracks screenshot.");
+            click(window, "addTrack");
+            click(window, "addVideoTrack");
+            const auto tracks = editor.tracks();
+            const auto clips = editor.clips();
+            check(tracks.size() == 8 && tracks[1].toMap().value("number") == 4
+                      && scroller->property("contentY").toReal() == 0, "V4 was not revealed at the top.");
+            check(window->grabWindow().save(dir.filePath("video-tracks.png")), "Missing video tracks screenshot.");
+            {
+                cutkind::Editor restored(dir.filePath("application-state/recovery.cutkind"),
+                                         std::make_shared<cutkind::Images>());
+                restored.recover();
+                check(restored.tracks() == tracks && restored.clips() == clips, "Recovery lost the track layout.");
+            }
+            const auto saved = url("tracks.cutkind");
+            check(editor.saveProject(saved), "Could not save added tracks.");
+            editor.newProject();
+            check(editor.tracks().size() == 4 && editor.openProject(saved)
+                      && editor.tracks() == tracks && editor.clips() == clips && editor.captions().size() == 1,
+                  "Save and reopen lost empty tracks, clip placement, or the caption row.");
+            click(window, "assetAction1");
+            check(clipMatches(cutkind::Track::Audio, 96, "Audio"), "Append stopped targeting A1.");
+            at(100, cutkind::Track::Audio);
             editor.discardRecovery();
-            QTextStream(stdout) << "Media drag, snapping, overlap rejection, undo/redo, and scrolled placement passed." << Qt::endl;
+            QTextStream(stdout) << "Media drag, snapping, track insertion, scrolling, undo/redo, recovery and reopen passed." << Qt::endl;
             return 0;
         }
         if (mode == "file-drop") {
@@ -307,14 +1455,22 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(!dropArea->property("containsDrag").toBool() && editor.media().isEmpty(),
                   "Leaving the drop area did not clear the hover state.");
 
-            QDragEnterEvent enter(point, actions, &media, Qt::LeftButton, Qt::ShiftModifier);
-            QCoreApplication::sendEvent(window, &enter);
-            QDragMoveEvent move(point, actions, &media, Qt::LeftButton, Qt::ShiftModifier);
-            QCoreApplication::sendEvent(window, &move);
-            QDropEvent drop(point, actions, &media, Qt::LeftButton, Qt::ShiftModifier);
+            const auto dragFiles = [&](QMimeData &files, QPoint destination) {
+                QDragEnterEvent enter(point, actions, &files, Qt::LeftButton, Qt::ShiftModifier);
+                QCoreApplication::sendEvent(window, &enter);
+                QDragMoveEvent move(destination, actions, &files, Qt::LeftButton, Qt::ShiftModifier);
+                QCoreApplication::sendEvent(window, &move);
+            };
+            const auto dropFiles = [&](QMimeData &files, QPoint destination, bool valid = true) {
+                dragFiles(files, destination);
+                QDropEvent drop(destination, actions, &files, Qt::LeftButton, Qt::ShiftModifier);
+                QCoreApplication::sendEvent(window, &drop);
+                check(valid ? drop.isAccepted() && drop.dropAction() == Qt::CopyAction : !drop.isAccepted(),
+                      "Unexpected file drop action.");
+                QCoreApplication::processEvents();
+            };
             QT_WARNING_POP
-            QCoreApplication::sendEvent(window, &drop);
-            check(drop.isAccepted() && drop.dropAction() == Qt::CopyAction, "File drop did not request a copy.");
+            dropFiles(media, point);
             const auto assets = editor.media();
             check(assets.size() == 3 && assets[0].toMap().value("kind") == "Video"
                       && assets[1].toMap().value("kind") == "Audio"
@@ -324,8 +1480,56 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(!dropArea->property("containsDrag").toBool(), "The drop target stayed highlighted after the drop.");
             editor.undo();
             check(editor.media().isEmpty(), "The file drop was not a single undoable import.");
-            editor.discardRecovery();
-            QTextStream(stdout) << "Desktop file drop, copy action, and import undo passed." << Qt::endl;
+            QMimeData video;
+            video.setUrls({url("with-audio.mp4")});
+            dragFiles(video, trackPoint(24, 1));
+            check(item(window, "assetDropPreview")->isVisible() && item(window, "audioDropPreview")->isVisible()
+                      && editor.media().isEmpty() && editor.clips().isEmpty(),
+                  "A file drag onto a video track did not preview both streams before import.");
+            QDragLeaveEvent cancel;
+            QCoreApplication::sendEvent(window, &cancel);
+            check(!item(window, "audioDropPreview")->isVisible() && editor.media().isEmpty() && editor.clips().isEmpty(),
+                  "Cancelling a file drag left clips or a preview.");
+            dropFiles(video, trackPoint(24, 1));
+            const auto pair = editor.clips();
+            check(editor.media().size() == 1 && pair.size() == 2 && pair[0].toMap()["track"] == 1
+                      && pair[0].toMap()["supportsAudio"] == false && pair[1].toMap()["track"] == 0
+                      && pair[1].toMap()["kind"] == "Audio" && pair[0].toMap()["start"] == 24
+                      && pair[1].toMap()["start"] == 24 && pair[0].toMap()["frames"] == pair[1].toMap()["frames"]
+                      && !item(window, "audioDropPreview")->isVisible(), "Finder drop did not place a synchronized pair.");
+            check(window->grabWindow().save(dir.filePath("file-drop.png")), "Missing timeline file drop screenshot.");
+            editor.undo();
+            check(editor.clips().isEmpty() && editor.media().isEmpty(), "Undo left a partial file drop.");
+            editor.redo();
+            check(editor.clips() == pair && editor.media().size() == 1, "Redo lost the dropped source or clips.");
+            dropFiles(video, trackPoint(23, 2));
+            check(editor.media().size() == 1 && editor.clips().size() == 4 && editor.tracks().size() == 5
+                      && editor.clips().last().toMap()["track"] == 4 && editor.clips().last().toMap()["start"] == 24,
+                  "A repeated file drop ignored snapping, duplicated the source or overwrote busy audio.");
+            editor.undo();
+            QMimeData silent;
+            silent.setUrls({url("clip-a.mp4")});
+            dropFiles(silent, trackPoint(24, 1), false);
+            check(editor.clips() == pair && editor.media().size() == 1, "An overlapping file drop left a partial import.");
+            dropFiles(silent, trackPoint(84, 1));
+            check(editor.clips().size() == 3 && editor.clips().last().toMap()["kind"] == "Video",
+                  "Dropping silent video should only create a picture clip.");
+            editor.undo();
+            editor.undo();
+            dropFiles(video, trackPoint(12, 0));
+            check(editor.clips().size() == 1 && editor.selection()["kind"] == "Audio" && editor.selection()["start"] == 12,
+                  "Dropping video on an audio track should use only the sound.");
+            editor.undo();
+            const auto project = url("Dropped project.cutkind");
+            editor.setVertical(false);
+            check(editor.saveProject(project), "Could not save the drop fixture.");
+            editor.newProject();
+            QMimeData document;
+            document.setUrls({project});
+            dropFiles(document, trackPoint(24, 1));
+            check(editor.projectUrl() == project && !editor.vertical()
+                      && editor.media().isEmpty(), "Dropping a project did not open it.");
+            QTextStream(stdout) << "Desktop project and media drops, copy action, and import undo passed." << Qt::endl;
             return 0;
         }
         if (mode == "file-menu" || mode == "recent-project") {
@@ -345,7 +1549,7 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             QVariantMap dialogs{{"importDialog", QVariantList{url("clip-a.mp4")}},
                                 {"saveDialog", url("menu-original.cutkind")},
                                 {"openDialog", url("menu-original.cutkind")},
-                                {"exportDialog", url("menu.mp4")},
+                                {"exportDialog", folder},
                                 {"srtOpen", url("menu-import.srt")},
                                 {"srtSave", url("menu-export.srt")}};
             window->setProperty("dialogSelections", dialogs);
@@ -356,7 +1560,9 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             click(window, "assetAction0");
             trigger(window, "fileImportCaptions");
             trigger(window, "fileExportCaptions");
-            check(QFile::exists(dir.filePath("menu-export.srt")), "Export Captions did not write an SRT file.");
+            checkSavedFile(window, editor, dir.filePath("menu-export.srt"));
+            check(editor.dirty() && item(window, "unsavedChanges")->isVisible(),
+                  "Exporting captions hid unsaved project changes.");
 
             dialogs.insert("saveDialog", url("missing-folder/project.cutkind"));
             window->setProperty("dialogSelections", dialogs);
@@ -375,6 +1581,7 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             window->setProperty("dialogSelections", dialogs);
             QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
             check(!editor.dirty() && editor.projectUrl() == url("menu-copy.cutkind"), "Save As did not switch to the copy.");
+            checkSavedFile(window, editor, dir.filePath("menu-copy.cutkind"));
             trigger(window, "fileClose");
             check(editor.projectUrl().isEmpty() && editor.duration() == 0, "Close Project did not reset the workspace.");
             trigger(window, "fileOpen");
@@ -393,8 +1600,10 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             trigger(window, "recentProject0");
             check(!editor.vertical(), "Open Recent lost the edit saved from the prompt.");
             trigger(window, "fileExportVideo");
+            chooseExportFolder("menu");
             check(waitFor([&] { return !editor.exporting(); }, 30000) && QFile::exists(dir.filePath("menu.mp4")),
                   "File > Export did not render an MP4.");
+            checkSavedFile(window, editor, dir.filePath("menu.mp4"));
             QTextStream(stdout) << "File commands, shortcuts, Save As, unsaved edits, and MP4/SRT export passed." << Qt::endl;
             return 0;
         }
@@ -402,7 +1611,7 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             QVariantMap dialogs{
                 {"importDialog", QVariantList{url("video.mp4"), url("speech.wav")}},
                 {"saveDialog", url("captions.cutkind")}, {"openDialog", url("captions.cutkind")},
-                {"exportDialog", url("captions-burned.mp4")}, {"srtSave", url("captions.srt")},
+                {"exportDialog", folder}, {"srtSave", url("captions.srt")},
                 {"srtOpen", url("captions.srt")}};
             window->setProperty("dialogSelections", dialogs);
             if (editor.recoveryAvailable()) {
@@ -414,6 +1623,9 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
                 click(window, "assetAction0");
                 click(window, "assetAction1");
                 click(window, "captionsPanel");
+                check(editor.whisperAvailable() && !editor.speechModelName().isEmpty()
+                          && item(window, "captionModelStatus")->property("text").toString() == editor.speechModelName(),
+                      "The Captions panel did not show the available model before generation.");
                 click(window, "generateCaptions");
                 check(waitFor([&] { return !editor.captionBusy(); }, 90000), "Local transcription timed out.");
             }
@@ -471,14 +1683,14 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             QTest::qWait(120);
             check(window->grabWindow().save(dir.filePath("captions-editor.png")), "Missing caption UI screenshot.");
             click(window, "exportVideo");
+            chooseExportFolder("captions-burned");
             check(waitFor([&] { return !editor.exporting(); }, 80000)
                       && QFile::exists(dir.filePath("captions-burned.mp4")), "Caption burn-in export failed.");
 
             click(window, "burnCaptions");
             check(!editor.captionsVisible(), "Could not turn off caption burn-in.");
-            dialogs.insert("exportDialog", url("captions-clean.mp4"));
-            window->setProperty("dialogSelections", dialogs);
             click(window, "exportVideo");
+            chooseExportFolder("captions-clean");
             check(waitFor([&] { return !editor.exporting(); }, 80000)
                       && QFile::exists(dir.filePath("captions-clean.mp4")), "Clean export failed.");
             QTextStream(stdout) << "Local speech recognition, caption correction, undo/redo, SRT interchange, "
@@ -490,8 +1702,210 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
         window->setProperty("dialogSelections", QVariantMap{
             {"importDialog", QVariantList{url("clip-a.mp4"), url("clip-b.mp4"), url("bed.wav"), url("still.png")}},
             {"saveDialog", url("studio.cutkind")}, {"openDialog", url("studio.cutkind")},
-            {"exportDialog", url(cancel ? "cancel.mp4" : "studio.mp4")},
+            {"exportDialog", folder},
             {"relinkDialog", url("relocated-b.mp4")}});
+        if (mode == "sound") {
+            click(window, "importMedia");
+            editor.appendAsset(2);
+            editor.appendAsset(2);
+            const auto id = editor.selection()["id"].toString();
+            QTest::qWait(120); // Let the sound fields move Apply below the volume control.
+            check(item(window, "audioOut")->isVisible(), "Missing sound control in Clip inspector.");
+            item(window, "audioOut")->setProperty("value", 30);
+            click(window, "applyClip");
+            check(editor.selection()["fadeOut"] == 30, "Sound fade did not apply.");
+            editor.undo();
+            check(editor.selection()["audioOut"] == 0, "Undo did not remove the sound fade.");
+            editor.redo();
+            check(item(window, "audioOut")->property("value") == 30, "Redo lost the sound fade.");
+            window->grabWindow().save(dir.filePath("sound-level.png"));
+            click(window, "effectsTab");
+            item(window, "audioTransition")->setProperty("currentIndex", 1);
+            click(window, "applyCrossfade");
+            check(editor.selection()["mixStyle"] == "equalPower" && editor.selection()["crossfade"] == 15,
+                  "Could not set an equal power audio transition.");
+            click(window, "browseEffects");
+            item(window, "librarySearch")->setProperty("text", "Slapback");
+            QTest::qWait(100);
+            click(window, "pick_slapback");
+            check(editor.selection()["stack"].toList().size() == 1, "Could not add slapback.");
+            window->grabWindow().save(dir.filePath("sound-effects.png"));
+            const auto project = url("sound.cutkind");
+            check(editor.saveProject(project) && editor.openProject(project), "Audio project failed to reload.");
+            editor.select(id);
+            check(editor.selection()["mixStyle"] == "equalPower" && editor.selection()["audioOut"] == 30
+                  && editor.selection()["stack"].toList().first().toMap()["id"] == "slapback",
+                  "Reloading lost sound effects or transition.");
+            editor.setCrossfade(0);
+            check(editor.selection()["start"] == 60 && editor.selection()["mixStyle"] == "dissolve",
+                  "Removing the overlap failed to restore the audio cut.");
+            editor.discardRecovery();
+            return 0;
+        }
+        if (mode == "library") {
+            click(window, "importMedia");
+            editor.appendAsset(0);
+            click(window, "effectsTab");
+            click(window, "browseTransitions");
+            const auto sample = item(window, "pick_dissolve");
+            check(!sample->isEnabled(), "A single clip allowed applying a transition.");
+            const auto still = window->grabWindow();
+            check(still.save(dir.filePath("transition-samples.png")), "Missing transition sample grid.");
+            const auto point = sample->mapToScene({sample->width() * .5, sample->height() * .35});
+            const auto pixel = (point * still.devicePixelRatio()).toPoint();
+            QTest::mouseMove(window, point.toPoint());
+            check(waitFor([&] {
+                return window->grabWindow().pixelColor(pixel) != still.pixelColor(pixel);
+            }, 1200), "Hovering a transition without a preceding clip did not animate the sample.");
+            click(window, "closeLibrary");
+            editor.appendAsset(1);
+            const auto id = editor.selection()["id"].toString();
+            const int cut = editor.selection()["start"].toInt();
+            click(window, "effectsTab");
+            const auto search = [&](const QString &term) {
+                item(window, "librarySearch")->setProperty("text", term);
+                QTest::qWait(90);
+            };
+            const auto stack = [&] { return editor.selection()["stack"].toList(); };
+            click(window, "browseTransitions");
+            check(window->grabWindow().save(dir.filePath("transition-browser.png")), "Missing transition picker.");
+            search("Push left");
+            item(window, "transitionCurve")->setProperty("currentIndex", 1);
+            item(window, "transitionDuration")->setProperty("value", 14);
+            click(window, "pick_pushLeft");
+            check(editor.selection()["mixStyle"] == "pushLeft" && editor.selection()["easing"] == 1
+                  && editor.selection()["start"] == cut - 14, "Transition picker did not apply the cut.");
+            click(window, "browseEffects");
+            check(window->grabWindow().save(dir.filePath("effects-browser.png")), "Missing effects picker.");
+            search("sepia");
+            click(window, "pick_sepia");
+            check(stack().size() == 1 && stack().first().toMap()["amount"] == 85, "Failed to add sepia.");
+            const auto slider = item(window, "effectAmount0");
+            QTest::mouseClick(window, Qt::LeftButton, {},
+                              slider->mapToScene({slider->width() * .3, slider->height() / 2}).toPoint());
+            QTest::qWait(100);
+            check(stack().first().toMap()["amount"].toInt() < 60, "Amount control did not commit.");
+            click(window, "effectReset0");
+            check(stack().first().toMap()["amount"] == 85, "Amount did not reset.");
+            click(window, "effectKey0");
+            const int firstKey = editor.position();
+            editor.seek(firstKey + 10);
+            editor.updateEffect(0, 15, true);
+            check(editor.effectAtFrame(0, firstKey + 5)["amount"] == 50
+                  && editor.effectAtFrame(0, firstKey)["next"] == firstKey + 10,
+                  "Effect strength did not interpolate between keys.");
+            click(window, "browseEffects");
+            search("vignette");
+            click(window, "pick_vignette");
+            click(window, "effectUp1");
+            click(window, "effectEnabled1");
+            check(stack().size() == 2 && stack().first().toMap()["id"] == "vignette"
+                  && !stack().last().toMap()["enabled"].toBool(), "Effect ordering or bypass failed.");
+            check(window->grabWindow().save(dir.filePath("effect-stack.png")), "Missing effects stack.");
+            click(window, "effectRemove0");
+            check(stack().size() == 1, "Remove effect failed.");
+            editor.undo();
+            check(stack().size() == 2, "Undo did not restore the effect.");
+            editor.redo();
+            check(stack().size() == 1, "Redo did not remove the effect.");
+            editor.undo();
+            editor.recover();
+            editor.select(id);
+            check(stack().size() == 2 && editor.selection()["mixStyle"] == "pushLeft",
+                  "Recovery lost effects or transition.");
+            const auto saved = url("library-ui.cutkind");
+            const auto expected = stack();
+            check(editor.saveProject(saved) && editor.openProject(saved), "Library project did not reopen.");
+            editor.select(id);
+            check(stack() == expected && editor.selection()["mixStyle"] == "pushLeft"
+                  && editor.selection()["easing"] == 1, "Reopening changed the stack or transition.");
+            editor.setClipTransition(14, "wipeDown", 0);
+            check(editor.selection()["mixStyle"] == "wipeDown" && editor.selection()["start"] == cut - 14,
+                  "Changing only the style moved the clip.");
+            editor.seek(cut - 18);
+            editor.togglePlayback();
+            check(waitFor([&] { return editor.position() > cut; }, 3500), "Playback stopped during the wipe.");
+            editor.togglePlayback(0);
+            editor.appendAsset(2);
+            editor.addEffect("sepia");
+            check(stack().isEmpty(), "An audio track accepted a visual effect.");
+            click(window, "browseEffects");
+            search("Bass");
+            click(window, "pick_bass");
+            check(stack().size() == 1 && stack().first().toMap()["id"] == "bass", "Audio EQ missing.");
+            editor.discardRecovery();
+            QTextStream(stdout) << "Library, stack, transition playback and recovery passed." << Qt::endl;
+            return 0;
+        }
+        if (mode == "crossfade") {
+            click(window, "importMedia");
+            editor.appendAsset(0);
+            editor.appendAsset(1);
+            const auto second = editor.selection().value("id").toString();
+            const auto cut = editor.selection().value("start").toInt();
+            editor.appendAsset(3);
+            const auto third = editor.selection().value("id").toString();
+            const auto lastCut = editor.selection().value("start").toInt();
+            check(editor.placeAsset(2, 10, cutkind::Track::Audio), "Could not add the independent audio track.");
+            editor.select(second);
+            click(window, "effectsTab");
+            const auto at = [&](int index) { return editor.clips().at(index).toMap(); };
+            const auto frames = item(window, "crossfadeFrames");
+            check(frames->property("value") == 15, "Default crossfade was not half a second.");
+            click(window, "applyCrossfade");
+            check(at(1)["crossfade"] == 15 && at(1)["start"] == cut - 15
+                      && at(2)["start"] == lastCut - 15 && at(3)["start"] == 10
+                      && editor.position() == cut - 8 && editor.hasFrame(),
+                  "Crossfade did not overlap and preview the selected cut on its own track.");
+            check(window->grabWindow().save(dir.filePath("crossfade-editor.png")), "Missing crossfade screenshot.");
+            editor.seek(cut - 18);
+            click(window, "play");
+            check(waitFor([&] { return editor.position() > cut; }, 3000), "Playback stopped in the crossfade.");
+            if (editor.playing())
+                click(window, "play");
+            frames->setProperty("value", 12);
+            click(window, "applyCrossfade");
+            check(at(1)["start"] == cut - 12 && at(2)["start"] == lastCut - 12,
+                  "Changing the crossfade did not move later clips by the difference.");
+            click(window, "undo");
+            check(at(1)["crossfade"] == 15 && frames->property("value") == 15, "Undo did not restore the crossfade.");
+            click(window, "redo");
+            check(at(1)["crossfade"] == 12, "Redo did not restore the crossfade.");
+            click(window, "removeCrossfade");
+            check(at(1)["crossfade"] == 0 && at(1)["start"] == cut && at(2)["start"] == lastCut,
+                  "Removing the crossfade did not restore the original cut.");
+            editor.undo();
+            editor.seek(cut - 6);
+            editor.split();
+            check(editor.clips().size() == 4, "Splitting inside a crossfade was allowed.");
+            editor.seek(cut + 5);
+            editor.split();
+            check(editor.clips().size() == 5 && at(1)["crossfade"] == 12 && at(4)["crossfade"] == 0,
+                  "Split copied a transition onto an unrelated cut.");
+            editor.undo();
+            editor.select(third);
+            editor.setCrossfade(8);
+            editor.recover();
+            check(editor.status().startsWith("Recovered") && at(1)["crossfade"] == 12 && at(2)["crossfade"] == 8,
+                  "Recovery lost the crossfades.");
+            const auto project = url("crossfade-ui.cutkind");
+            check(editor.saveProject(project) && editor.openProject(project)
+                      && at(1)["crossfade"] == 12 && at(2)["crossfade"] == 8,
+                  "Chained video and still crossfades did not reopen.");
+            editor.select(second);
+            editor.setCrossfade(lastCut - cut - 8);
+            check(at(1)["crossfade"] == 12, "An overlapping pair of crossfades was allowed.");
+            editor.rippleDelete();
+            check(at(1)["start"] == cut && at(1)["crossfade"] == 0 && at(2)["start"] == 10,
+                  "Ripple delete did not account for shared frames.");
+            editor.undo();
+            editor.moveClip(second, 0, cutkind::Track::UpperVideo, 0);
+            check(at(1)["crossfade"] == 0 && at(2)["crossfade"] == 0,
+                  "Moving a clip away left a crossfade on a different cut.");
+            editor.discardRecovery();
+            QTextStream(stdout) << "Crossfade controls, edits, undo/redo and save/reopen passed." << Qt::endl;
+            return 0;
+        }
         if (mode == "tools") {
             click(window, "importMedia");
             click(window, "assetAction0");
@@ -525,6 +1939,10 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(editor.selection().value("speed").toInt() == 200 && editor.selection().value("frames").toInt() == 18
                       && editor.clips()[1].toMap().value("start").toInt() == originalLength - 18,
                   "Speed control did not retime the selection and move the later clip.");
+            const auto viewport = item(window, "effectsScroll")->property("contentItem").value<QQuickItem *>();
+            check(viewport, "Effects scroll view is missing its viewport.");
+            viewport->setProperty("contentY", item(window, "applyFades")->mapToItem(viewport, {0, 0}).y() - 180);
+            QTest::qWait(80);
             item(window, "fadeIn")->setProperty("value", 6);
             click(window, "applyFades");
             check(editor.selection().value("fadeIn").toInt() == 6, "Fade control did not update the clip.");
@@ -532,8 +1950,6 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             item(window, "imageBrightness")->setProperty("value", 30);
             item(window, "imageContrast")->setProperty("value", 25);
             item(window, "imageSaturation")->setProperty("value", -100);
-            const auto viewport = item(window, "effectsScroll")->property("contentItem").value<QQuickItem *>();
-            check(viewport, "Effects scroll view is missing its viewport.");
             const auto buttonY = adjustmentButton->mapToItem(viewport, {0, 0}).y();
             viewport->setProperty("contentY", buttonY - 150);
             QTest::qWait(80);
@@ -564,6 +1980,13 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             click(window, "setFramingKey");
             editor.seek(20);
             check(editor.framingAtPlayhead().value("zoom").toInt() == 160, "Framing keyframes did not interpolate.");
+            const auto framing = editor.framingAtPlayhead();
+            click(window, "fillClip");
+            check(editor.selection()["fill"].toBool() && editor.framingAtPlayhead() == framing,
+                  "Fill replaced the zoom keyframes.");
+            click(window, "fitClip");
+            check(!editor.selection()["fill"].toBool() && editor.framingAtPlayhead() == framing,
+                  "Fit replaced the zoom keyframes.");
             check(window->grabWindow().save(dir.filePath("tools-editor.png")), "Missing editing tools screenshot.");
             editor.discardRecovery();
             QTextStream(stdout) << "Timeline tools and effects controls passed." << Qt::endl;
@@ -584,10 +2007,13 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
             check(editor.duration() == 60, "Saved project did not reopen.");
             if (cancel) {
                 click(window, "exportVideo");
+                chooseExportFolder("cancel");
+                click(window, "replaceExport");
                 check(editor.exporting(), "Export finished before cancellation could be exercised.");
                 click(window, "cancelExport");
                 check(waitFor([&] { return !editor.exporting(); }, 30000), "Cancel did not finish.");
-                check(editor.status().contains("canceled"), "Cancel result missing.");
+                check(editor.status().contains("canceled") && editor.statusFile().isEmpty(),
+                      "Cancel result missing or reported a saved file.");
             } else {
                 check(editor.media().at(1).toMap().value("missing").toBool(), "Missing asset was not flagged.");
                 click(window, "assetAction1");
@@ -642,10 +2068,10 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
         drag(at(57, 133), at(47, 133));
         check(editor.selection().value("start").toInt() == 30, "The moved clip did not snap back to the cut.");
         drag(at(46, 133), at(46, 90));
-        check(editor.selection().value("track").toInt() == int(cutkind::Track::UpperVideo),
+        check(editor.selection().value("track").toInt() == cutkind::Track::UpperVideo,
               "A clip could not move to the upper video track.");
         drag(at(46, 90), at(46, 133));
-        check(editor.selection().value("track").toInt() == int(cutkind::Track::Video),
+        check(editor.selection().value("track").toInt() == cutkind::Track::Video,
               "A clip could not move back to the main video track.");
         drag(at(59, 133), at(55, 133));
         check(editor.selection().value("frames").toInt() == 26, "Dragging the right trim handle failed.");
@@ -687,13 +2113,15 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
         check(editor.duration() == 60 && editor.vertical() && editor.clips().size() == 3,
               "Reopening did not restore the vertical edit.");
         click(window, "play");
-        check(waitFor([&] { return editor.position() >= 7; }, 2500), "Playback did not advance.");
+        // Allow the pulse at frame 15 to reach SDL before pausing.
+        check(waitFor([&] { return editor.position() >= 25; }, 3500), "Playback did not advance.");
         if (editor.playing())
             click(window, "play");
         QTest::mouseClick(window, Qt::LeftButton, {}, at(28, 10));
         QTest::qWait(180);
         check(window->grabWindow().save(dir.filePath("editor.png")), "Could not capture the editor window.");
         click(window, "exportVideo");
+        click(window, "chooseExportFolder");
         check(waitFor([&] { return !editor.exporting(); }, 30000), "MP4 export timed out.");
         check(QFile::exists(dir.filePath("studio.mp4")) && editor.progress() == 100
                   && editor.status().startsWith("Exported"),
@@ -715,3 +2143,5 @@ int runUiTest(QQmlApplicationEngine &qml, cutkind::Editor &editor, const QString
         return 1;
     }
 }
+
+#include "ui.moc"

@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import XCTest
+
+@MainActor
+final class EditorTests: XCTestCase {
+    func testProjectSaveBeforeNewEdit() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sample"].waitForExistence(timeout: 30))
+        app.buttons["sample"].tap()
+        let selection = app.staticTexts["selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 360))
+
+        // Exercise both paths without creating a document in the tester's Files.
+        for startNew in [true, false] {
+            app.buttons["Project menu"].tap()
+            XCTAssertTrue(app.buttons["Open Project"].exists)
+            if startNew {
+                app.buttons["New edit"].tap()
+                app.buttons["Save to Files and start new edit"].tap()
+            } else {
+                app.buttons["Save Project to Files"].tap()
+            }
+            let save = app.buttons["Save"]
+            XCTAssertTrue(save.waitForExistence(timeout: 90))
+            app.buttons["Cancel"].tap()
+            XCTAssertTrue(save.waitForNonExistence(timeout: 20))
+            XCTAssertTrue(selection.waitForExistence(timeout: 15))
+            XCTAssertEqual(selection.label, "Clip 1 of 2")
+        }
+    }
+
+    func testPreviewDragAndPinch() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sample"].waitForExistence(timeout: 15))
+        app.buttons["sample"].tap()
+        let preview = app.buttons["Video preview"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 360))
+        app.buttons["aspect"].tap()
+        app.buttons["Landscape 16:9"].tap()
+        app.buttons["Fill"].tap()
+
+        func zoom() throws -> Int {
+            XCTAssertTrue(preview.waitForExistence(timeout: 10))
+            let value = try XCTUnwrap(preview.value as? String)
+            return try XCTUnwrap(Int(value.dropLast()))
+        }
+        func checkPicture(shifted: Bool) throws {
+            XCTAssertTrue(preview.waitForExistence(timeout: 15))
+            // Replacing an AVPlayerItem can briefly leave the whole layer black.
+            let rendered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let image = preview.screenshot().image.cgImage,
+                      let center = try? red(image, x: image.width / 2),
+                      let left = try? red(image, x: image.width / 6) else { return false }
+                return center > 45 && (shifted ? left < 20 : left > 45)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [rendered], timeout: 15), .completed)
+        }
+        func red(_ image: CGImage, x: Int) throws -> UInt8 {
+            let patch = try XCTUnwrap(image.cropping(to: CGRect(x: x, y: image.height * 2 / 5,
+                                                               width: 12, height: 12)))
+            let pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                                 bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            pixel.draw(patch, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return try XCTUnwrap(pixel.data).load(as: UInt8.self)
+        }
+
+        XCTAssertEqual(try zoom(), 100)
+        try checkPicture(shifted: false)
+        let start = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5))
+        let end = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.6))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        XCTAssertTrue(app.buttons["Play"].exists)
+        try checkPicture(shifted: true)
+        app.buttons["Undo"].tap()
+        try checkPicture(shifted: false)
+        app.buttons["Redo"].tap()
+        try checkPicture(shifted: true)
+
+        preview.pinch(withScale: 1.7, velocity: 1.5)
+        let enlarged = try zoom()
+        XCTAssertGreaterThan(enlarged, 120)
+        preview.pinch(withScale: 0.5, velocity: -1)
+        let reduced = try zoom()
+        XCTAssertLessThan(reduced, enlarged - 20)
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(try zoom(), enlarged)
+        app.buttons["Redo"].tap()
+        XCTAssertEqual(try zoom(), reduced)
+        app.buttons["Next clip"].tap()
+        XCTAssertEqual(try zoom(), 100)
+        app.terminate()
+        app.launchArguments = ["-test-draft"]
+        app.launch()
+        XCTAssertEqual(try zoom(), reduced)
+        app.buttons["Fit"].tap()
+        XCTAssertEqual(try zoom(), 100)
+        preview.tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5))
+    }
+
+    func testBothTimelineRowsScrubTheSameEdit() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        XCTAssertTrue(app.buttons["sample"].waitForExistence(timeout: 15))
+        app.buttons["sample"].tap()
+        let selection = app.staticTexts["selection"]
+        // The simulator renders and encodes all 180 sample frames before the editor appears.
+        XCTAssertTrue(selection.waitForExistence(timeout: 240))
+        let video = app.descendants(matching: .any)["Video timeline"]
+        let audio = app.descendants(matching: .any)["Audio timeline"]
+        XCTAssertTrue(video.isHittable)
+        XCTAssertTrue(audio.isHittable)
+        XCTAssertGreaterThanOrEqual(audio.frame.minY, video.frame.maxY)
+        XCTAssertEqual(audio.frame.minX, video.frame.minX, accuracy: 1)
+        XCTAssertEqual(audio.frame.width, video.frame.width, accuracy: 1)
+        XCTAssertTrue((audio.value as? String)?.contains("No audio") == true)
+        audio.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5)).tap()
+        XCTAssertTrue(selection.wait(for: \.label, toEqual: "Clip 2 of 2", timeout: 8))
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)).tap()
+        XCTAssertTrue(selection.wait(for: \.label, toEqual: "Clip 1 of 2", timeout: 8))
+        let start = audio.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let end = audio.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: end)
+        XCTAssertTrue(selection.wait(for: \.label, toEqual: "Clip 2 of 2", timeout: 8))
+    }
+
+    func testEditReopenAndExport() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-test-draft", "-fresh"]
+        app.launch()
+        let sample = app.buttons["sample"]
+        XCTAssertTrue(sample.waitForExistence(timeout: 15))
+        sample.tap()
+        let selection = app.staticTexts["selection"]
+        XCTAssertTrue(selection.waitForExistence(timeout: 40))
+        XCTAssertEqual(selection.label, "Clip 1 of 2")
+        app.buttons["Play"].tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5))
+        // Play can change the button label even if the video compositor has failed.
+        let playhead = app.staticTexts["playhead"]
+        let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != '00:00.00'"), object: playhead)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 3), .completed)
+        app.buttons["Pause"].tap()
+        XCTAssertNotEqual(playhead.label, "00:00.00")
+        let screen = try XCTUnwrap(app.screenshot().image.cgImage)
+        let sampleRect = CGRect(x: screen.width / 2, y: screen.height / 3, width: 12, height: 12)
+        let sky = try XCTUnwrap(screen.cropping(to: sampleRect))
+        let pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                            bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        pixel.draw(sky, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let red = try XCTUnwrap(pixel.data).load(as: UInt8.self)
+        XCTAssertGreaterThan(red, 70, "The sample’s sunset should be visible in the preview")
+        app.buttons["Split"].tap()
+        XCTAssertEqual(selection.label, "Clip 2 of 3")
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(selection.label, "Clip 1 of 2")
+        app.buttons["Redo"].tap()
+        XCTAssertEqual(selection.label, "Clip 2 of 3")
+        app.buttons["Trim"].tap()
+        app.buttons["End earlier"].tap()
+        app.buttons["Apply"].tap()
+        let duration = app.staticTexts["duration"]
+        XCTAssertEqual(duration.label, "00:05.29")
+        app.buttons["Delete"].tap()
+        XCTAssertEqual(selection.label, "Clip 2 of 2")
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(duration.label, "00:05.29")
+        app.terminate()
+        app.launchArguments = ["-test-draft"]
+        app.launch()
+        XCTAssertTrue(selection.waitForExistence(timeout: 15))
+        XCTAssertEqual(selection.label, "Clip 1 of 3")
+        XCTAssertEqual(duration.label, "00:05.29")
+        app.buttons["Next clip"].tap()
+        XCTAssertEqual(selection.label, "Clip 2 of 3")
+        app.buttons["Move clip"].tap()
+        app.buttons["Move earlier"].tap()
+        XCTAssertEqual(selection.label, "Clip 1 of 3")
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(selection.label, "Clip 2 of 3")
+        let screenshot = XCTAttachment(screenshot: app.screenshot())
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+        app.buttons["export"].tap()
+        XCTAssertTrue(app.staticTexts["Your video is ready"].waitForExistence(timeout: 60))
+        app.buttons["Done"].tap()
+    }
+}

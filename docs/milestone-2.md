@@ -22,20 +22,18 @@ lane and rejects overlapping SRT cues.
 
 ## Reproduce
 
-Build Cutkind with tests as described in the README and set up the optional
-whisper.cpp executable and model.
+Use the macOS build environment in the README. Set up Whisper before
+configuring the app so that CMake includes the local helper and model.
 
 ```sh
 bash scripts/setup-captions.sh
+cmake -S . -B build -DBUILD_TESTING=ON -DCUTKIND_BUNDLE_WHISPER=ON
+cmake --build build --parallel
 ctest --test-dir build --output-on-failure
-CUTKIND_WHISPER_CLI="$PWD/.deps/whisper-build/bin/whisper-cli" \
-  CUTKIND_WHISPER_MODEL="$PWD/.deps/whisper-models/ggml-base.en-q5_1.bin" \
-  bash tests/captions-ui.sh "$PWD/build/Cutkind.app/Contents/MacOS/Cutkind" \
-    "$PWD/.deps/whisper-src/samples/jfk.wav" "$PWD/artifacts/captions"
 ```
 
-Pass a local video file as the last argument to exercise camera footage.
-The script writes the edited project, SRT, MP4s with and without burn-in,
+The `captions-bundled` test runs `tests/captions-ui.sh` with both Whisper
+environment overrides cleared. It writes the edited project, SRT, MP4s with and without burn-in,
 representative frames, the UI screenshot, and verification logs.
 
 ## November 29 verification
@@ -63,5 +61,4 @@ Assess caption quality on longer projects, multiple speakers, noisy audio,
 and a multilingual model. Measure performance without concurrent builds.
 Finish and verify the creator workflow with a talking-head recording,
 reframing, an original transition, an adjustable look and a reusable
-template. Model weights and the footage used for local verification stay
-outside the app bundle.
+template. The speech sample and verification footage stay outside the app bundle.

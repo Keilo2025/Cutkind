@@ -7,12 +7,23 @@ import QtQuick.Dialogs as Native
 Rectangle {
     id: panel
     required property var editCaptionSequence
+    required property string deleteHint
     objectName: "captionPanelContent"
     required property var host
     required property Action importAction
     required property Action exportAction
     property string selectedId: ""
     color: "#211b2b"
+
+    readonly property bool choosingModel: modelDialog.visible
+    function chooseModel() {
+        host.selectFile(modelDialog)
+    }
+    function addCue() {
+        const id = editor.addCaption()
+        if (id)
+            selectCue(id, false)
+    }
 
     function showCue(cue, seek) {
         selectedId = cue ? cue.id : ""
@@ -21,8 +32,10 @@ Rectangle {
         captionText.text = cue.text
         start.text = String(cue.start)
         end.text = String(cue.end)
-        if (seek)
+        if (seek) {
+            panel.forceActiveFocus()
             editor.seek(cue.start)
+        }
     }
 
     function selectCue(cueId, seek) {
@@ -68,14 +81,16 @@ Rectangle {
             CutButton {
                 text: "Model…"
                 enabled: !editor.captionBusy
-                onClicked: panel.host.selectFile(modelDialog)
+                onClicked: panel.chooseModel()
                 Accessible.name: "Choose local transcription model"
             }
         }
 
         Label {
+            objectName: "captionModelStatus"
             Layout.fillWidth: true
-            text: editor.speechModelName || "Choose a local model to transcribe speech."
+            text: !editor.whisperAvailable ? qsTr("Install whisper.cpp to generate captions.")
+                  : editor.speechModelName || qsTr("Choose a Whisper model file (.bin).")
             color: panel.host.muted
             font.pixelSize: 11
             elide: Text.ElideMiddle
@@ -96,11 +111,7 @@ Rectangle {
                 objectName: "addCaption"
                 text: "+ Caption"
                 enabled: editor.duration > 0
-                onClicked: {
-                    const id = editor.addCaption()
-                    if (id)
-                        panel.selectCue(id, false)
-                }
+                onClicked: panel.addCue()
             }
         }
         RowLayout {
@@ -147,7 +158,7 @@ Rectangle {
                 text: "Show on video"
                 checked: editor.captionsVisible
                 onClicked: editor.setCaptionsVisible(checked)
-                Accessible.description: "Show captions in preview and burn them into MP4 exports"
+                Accessible.description: "Show captions in preview and burn them into video exports"
             }
         }
 
@@ -272,6 +283,7 @@ Rectangle {
                     objectName: "deleteCaption"
                     text: "Delete"
                     toolIcon: "delete"
+                    shortcutHint: panel.deleteHint
                     onClicked: editor.removeCaption(panel.selectedId)
                 }
                 Item { Layout.fillWidth: true }

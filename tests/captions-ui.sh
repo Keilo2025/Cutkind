@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 set -euo pipefail
 app="$1"
+source "$(dirname "$0")/qt-test-env.sh" "$app"
 speech="$2"
 out="$3"
 footage="${4:-}"

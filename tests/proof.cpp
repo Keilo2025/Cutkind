@@ -55,6 +55,120 @@ bool proveSpeed(const Asset &motion, QString &error)
     return true;
 }
 
+bool proveTracks(const QDir &folder, Project project, QString &error)
+{
+    const auto secondBed = inspectMedia(folder.filePath("second-bed.wav"), error);
+    if (!secondBed || !project.addTrack(Kind::Audio) || !project.addTrack(Kind::Video))
+        return false;
+    const auto rows = project.tracks();
+    const int v3 = rows[1].id, a2 = rows.last().id;
+    project.assets.append(*secondBed);
+    project.clips.append({newId(), 0, v3, 10, 0, 10});
+    project.clips.append({newId(), 3, a2, 0, 0, 30});
+    if (project.canPlace({newId(), 0, a2, 30, 0, 10})
+        || project.canPlace({newId(), 2, v3, 0, 0, 10})
+        || project.canPlace({newId(), 0, v3, 15, 0, 10})
+        || project.canPlace({newId(), 0, 99, 0, 0, 10})) {
+        error = "Invalid placement accepted on an additional or missing track.";
+        return false;
+    }
+
+    Engine preview(project, true);
+    const auto center = [&](int frame) {
+        const auto image = preview.seek(frame);
+        return image.isNull() ? QColor{} : image.pixelColor(image.width() / 2, image.height() / 2);
+    };
+    if (center(9).blue() < 220 || center(10).red() < 220
+        || center(19).red() < 220 || center(20).blue() < 220) {
+        error = "V3 did not cover V2 for exactly its ten frames.";
+        return false;
+    }
+    std::atomic_bool cancel = false;
+    Engine render(project, false);
+    Engine speech(project, false);
+    if (!render.exportVideo(folder.filePath("tracks.mp4"), cancel, [](int) {}, error)
+        || !speech.exportSpeechWav(folder.filePath("tracks.wav"), cancel, error))
+        return false;
+
+    project.clips.append({newId(), -1, Track::Titles, 0, 0, 36, 100, "Hidden title"});
+    if (!project.setTrackVisible(v3, false) || !project.setTrackVisible(a2, false)
+        || !project.setTrackVisible(Track::Titles, false) || project.setTrackVisible(99, false)
+        || project.setTrackVisible(a2, false)) {
+        error = "Track visibility accepted an invalid change or rejected a valid one.";
+        return false;
+    }
+    Engine filtered(project, true);
+    if (filtered.seek(15) != preview.seek(9) || project.duration() != 36) {
+        error = "Hidden tracks changed the duration or covered the lower video.";
+        return false;
+    }
+    Engine filteredRender(project, VideoExport{.resolution = 360});
+    Engine filteredSpeech(project, true);
+    return filteredRender.exportVideo(folder.filePath("filtered.mp4"), cancel, [](int) {}, error)
+        && filteredSpeech.exportSpeechWav(folder.filePath("filtered.wav"), cancel, error);
+}
+
+bool proveCrossfade(const QDir &folder, QString &error)
+{
+    Project project;
+    for (const auto &name : {"first-av.mp4", "second-av.mp4", "bed.wav", "second-bed.wav"}) {
+        const auto asset = inspectMedia(folder.filePath(name), error);
+        if (!asset)
+            return false;
+        project.assets.append(*asset);
+    }
+    // Insert out of order, with different source trims. Frames 18 through 29 are shared.
+    project.clips = {{newId(), 1, Track::Video, 18, 9, 30},
+                     {newId(), 0, Track::Video, 0, 5, 30}};
+    auto &incoming = project.clips[0];
+    if (project.canPlace(incoming)) {
+        error = "Unmarked overlap was accepted.";
+        return false;
+    }
+    incoming.crossfade = 12;
+    const auto saved = folder.filePath("crossfade.cutkind");
+    Project reopened;
+    if (!project.save(saved, error) || !Project::load(saved, reopened, error)
+        || reopened.clips != project.clips || reopened.duration() != 48) {
+        error = "Crossfade did not round-trip.";
+        return false;
+    }
+    Engine preview(reopened, true);
+    const auto center = [&](int frame) {
+        const auto image = preview.seek(frame);
+        return image.isNull() ? QColor{} : image.pixelColor(image.width() / 2, image.height() / 2);
+    };
+    const auto middle = center(24), first = center(18), end = center(29), after = center(30);
+    if (!preview.error().isEmpty() || first.red() < 225 || first.blue() > 20
+        || middle.red() < 105 || middle.blue() < 105 || end.blue() < 210 || after.blue() < 225
+        || center(24) != middle || center(47).blue() < 225) {
+        error = QStringLiteral("Crossfade preview: %1, %2, %3, %4. %5")
+                    .arg(first.name(), middle.name(), end.name(), after.name(), preview.error());
+        return false;
+    }
+    std::atomic_bool cancel = false;
+    Engine render(reopened, false);
+    if (!render.exportVideo(folder.filePath("crossfade.mp4"), cancel, [](int) {}, error))
+        return false;
+    for (auto &clip : reopened.clips) {
+        clip.track = Track::Audio;
+        clip.asset += 2;
+    }
+    Engine speech(reopened, false);
+    if (!speech.exportSpeechWav(folder.filePath("crossfade.wav"), cancel, error))
+        return false;
+
+    incoming.crossfade = 11;
+    if (!project.save(folder.filePath("invalid-crossfade.cutkind"), error))
+        return false;
+    if (Project::load(folder.filePath("invalid-crossfade.cutkind"), reopened, error)) {
+        error = "Mismatched crossfade length was accepted.";
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
 bool proveEffects(const QDir &folder, const Asset &bed, QString &error)
 {
     const auto still = [&](const QString &name, QSize size, const QColor &color) {
@@ -77,6 +191,8 @@ bool proveEffects(const QDir &folder, const Asset &bed, QString &error)
     project.clips = {{newId(), 0, Track::Video, 0, 0, 30},
                      {newId(), 1, Track::UpperVideo, 0, 5, 30},
                      {newId(), 2, Track::Audio, 0, 5, 30}};
+    if (!proveTracks(folder, project, error))
+        return false;
     project.clips[1].effects.fill = true;
     project.clips[1].effects.fadeIn = 10;
     project.clips[2].effects.fadeIn = 10;
@@ -93,6 +209,23 @@ bool proveEffects(const QDir &folder, const Asset &bed, QString &error)
         const auto image = engine.seek(frame);
         return image.isNull() ? QColor{} : image.pixelColor(image.width() * x / 100, image.height() * y / 100);
     };
+    Project stills;
+    stills.assets = reopened.assets;
+    stills.clips = {{newId(), 0, Track::Video, 0, 0, 30},
+                    {newId(), 1, Track::Video, 20, 5, 30},
+                    {newId(), 0, Track::Video, 40, 0, 30}};
+    stills.clips[1].effects.fill = true;
+    stills.clips[1].crossfade = stills.clips[2].crossfade = 10;
+    Engine chain(stills, true);
+    const auto firstMix = sample(chain, 25, 50, 10);
+    for (const int frame : {45, 25, 45}) {
+        const auto mix = sample(chain, frame, 50, 10);
+        if (mix.red() < 105 || mix.blue() < 105 || mix.green() > 20 || mix != firstMix) {
+            error = QStringLiteral("Inconsistent still crossfade at frame %1: %2, %3.")
+                        .arg(frame).arg(firstMix.name(), mix.name());
+            return false;
+        }
+    }
     Engine transition(reopened, true);
     const auto first = sample(transition, 0);
     const auto middle = sample(transition, 5);
@@ -106,7 +239,7 @@ bool proveEffects(const QDir &folder, const Asset &bed, QString &error)
 
     std::atomic_bool cancel = false;
     Engine render(reopened, false);
-    if (!render.exportMp4(folder.filePath("effects.mp4"), cancel, [](int) {}, error))
+    if (!render.exportVideo(folder.filePath("effects.mp4"), cancel, [](int) {}, error))
         return false;
 
     reopened.clips[1].effects.transition = Transition::FadeThroughBlack;
@@ -188,7 +321,7 @@ bool proveImageAdjustments(const QDir &folder, const Asset &video, QString &erro
 
     std::atomic_bool cancel = false;
     Engine render(loaded, false);
-    return render.exportMp4(folder.filePath("adjustments.mp4"), cancel, [](int) {}, error);
+    return render.exportVideo(folder.filePath("adjustments.mp4"), cancel, [](int) {}, error);
 }
 
 int main(int argc, char **argv)
@@ -235,7 +368,7 @@ int main(int argc, char **argv)
         return fail();
     }
     std::atomic_bool cancel = false;
-    if (!render.exportMp4(folder.filePath("proof.mp4"), cancel, [](int) {}, error))
+    if (!render.exportVideo(folder.filePath("proof.mp4"), cancel, [](int) {}, error))
         return fail();
     Project layered = reopened;
     layered.vertical = false;
@@ -254,11 +387,11 @@ int main(int argc, char **argv)
         return fail();
     }
     Engine landscape(layered, false);
-    if (!landscape.exportMp4(folder.filePath("landscape.mp4"), cancel, [](int) {}, error))
+    if (!landscape.exportVideo(folder.filePath("landscape.mp4"), cancel, [](int) {}, error))
         return fail();
     if (!titledFrame.save(folder.filePath("overlay.png")))
         return fail();
-    if (!proveEffects(folder, reopened.assets[2], error)
+    if (!proveCrossfade(folder, error) || !proveEffects(folder, reopened.assets[2], error)
         || !proveImageAdjustments(folder, reopened.assets[0], error))
         return fail();
     return 0;
