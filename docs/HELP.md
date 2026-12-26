@@ -10,7 +10,15 @@ Open **Help → Cutkind Help** on Mac. On iPhone and iPad tap the question mark 
 4. Run `python3 scripts/check-help.py --base <previous-release-commit>`. For a standalone source tree run `python3 scripts/check-help.py`. Run the native tests below with network access off for the app.
 5. Treat a failed check or outdated screenshot as a release blocker. Read through each changed workflow on Mac, iPhone, iPad and Android. Verify the guide ships inside the build and closes without changing the timeline. Repeat on physical devices before marking the parity row Done.
 
-The **Cutkind Help** workflow runs on pull requests, main branch pushes and tag pushes. It checks the feature list, topic structure and PNG references. When a previous guide exists, it compares per-platform feature descriptions and requires corresponding changes to the visible steps. Updating a test status alone needs no rewrite. The check relies on contributors recording features in the table. It cannot tell whether a label in a screenshot is obsolete. Require the workflow in repository protection settings to enforce it on merges.
+## Required GitHub checks
+
+Open a pull request against `main`. The **Cutkind Help** check must pass against the current base before merging. It also runs in the merge queue. After merging, wait for **Cutkind Help release** on the exact commit on `main` before creating a tag. GitHub requires that check for every tag, including tags created from the Releases page. Both rules accept only GitHub Actions results and have no configured bypass actors.
+
+For every new or changed platform description in the feature table, update the visible instructions and recapture the screenshot linked by the **same topic** on that platform. A new row marked `No` for a platform needs no new screenshot there. Editing the Status column alone does not trigger a refresh. Changing a topic ID, renaming an old PNG, adding an unused PNG or editing only the caption does not qualify.
+
+Git cannot identify new features by intent. As a safeguard, any change under `src/`, `qml/` or `assets/` (Mac), `ios/Cutkind/` (iPhone and iPad), or `android/app/src/main/` (Android) requires at least one updated walkthrough and its new screenshot for the affected platform. This includes fixes and refactors in those directories. Register the feature in the table even if the source check already catches it. Review the screenshots for visual accuracy before merging.
+
+Run `python3 scripts/check-help.py --base origin/main` from an up-to-date branch and `python3 -I tests/test_help_check.py -v` to reproduce the checks. GitHub also runs the validator from the base revision so that edits to the check must satisfy the existing policy. A GitHub rule cannot control a manual upload made directly to a store.
 
 ## Content format
 

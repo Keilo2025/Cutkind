@@ -1,31 +1,36 @@
 name: Cutkind Help
 on:
   pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
-    tags: ['*']
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   help:
+    # Only a validated commit on main can earn the check required for tag creation.
+    name: ${{ github.event_name == 'push' && 'Cutkind Help release' || 'Cutkind Help' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check feature instructions and bundled screenshots
+      - name: Check instructions and screenshots against the base revision
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        shell: bash
         run: |
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            BASE=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          git rev-parse --verify "${BASE}^{commit}"
+          # Changes to the validator must also pass the version already on main.
+          if git cat-file -e "$BASE:scripts/check-help.py" 2>/dev/null; then
+            git show "$BASE:scripts/check-help.py" | python3 -I - --base "$BASE"
           fi
-          if [[ -n "$BASE" && ! "$BASE" =~ ^0+$ ]]; then
-            python3 scripts/check-help.py --base "$BASE"
-          else
-            python3 scripts/check-help.py
-          fi
+          python3 -I scripts/check-help.py --base "$BASE"
+      - name: Test the Help policy
+        run: python3 -I tests/test_help_check.py -v
